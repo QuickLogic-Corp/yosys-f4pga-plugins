@@ -77,6 +77,12 @@
 //   ov2r    a[7:0] + a, the same two addends the other way round. Which one is
 //           kept off X must not depend on which came first in the RTL: same
 //           cell as ov2, PREADD_A_MULT_B_C, D = a
+//   ovlb    ovl with a 20-bit a. a is too wide for the 18-bit B side, so it
+//           takes port A and the 17-bit sum goes to the B side. The flip still
+//           puts the overlapping slice on D: PREADD_B_MULT_A, D = a[15:0]
+//   ovlbc   ovlb with + c: PREADD_B_MULT_A_C, D = a[15:0]
+//   ovlbp   ovlb with + p: PREADD_B_MACC, PREG, D = a[15:0]
+//   ovlbpc  ovlb with + p + c: PREADD_B_MACC_C, PREG, D = a[15:0]
 //
 // X67 ("mreg": m <= (d + a) * a; p = m + c) is not included here yet. A
 // pre-adder-fed multiply with an M register does not fuse its ALU term:
@@ -130,7 +136,11 @@ module dspv4_xpath (
     input signed [15:0] ovlr_d, input signed [16:0] ovlr_a, output signed [33:0] ovlr_p,
     input signed [15:0] sub_d, input signed [15:0] sub_a, output signed [33:0] sub_p,
     input signed [15:0] ov2_a, input signed [31:0] ov2_c, output signed [34:0] ov2_p,
-    input signed [15:0] ov2r_a, input signed [31:0] ov2r_c, output signed [34:0] ov2r_p
+    input signed [15:0] ov2r_a, input signed [31:0] ov2r_c, output signed [34:0] ov2r_p,
+    input signed [15:0] ovlb_d, input signed [19:0] ovlb_a, output signed [36:0] ovlb_p,
+    input signed [15:0] ovlbc_d, input signed [19:0] ovlbc_a, input signed [31:0] ovlbc_c, output signed [37:0] ovlbc_p,
+    input signed [15:0] ovlbp_d, input signed [19:0] ovlbp_a, output reg signed [49:0] ovlbp_p,
+    input signed [15:0] ovlbpc_d, input signed [19:0] ovlbpc_a, input signed [31:0] ovlbpc_c, output reg signed [49:0] ovlbpc_p
 );
   assign na_p = (na_d + na_a) * na_a;
   assign wd_p = (wd_d + wd_a) * wd_a;
@@ -258,4 +268,11 @@ module dspv4_xpath (
 
   assign ov2_p = (ov2_a + $signed(ov2_a[7:0])) * ov2_a + ov2_c;
   assign ov2r_p = ($signed(ov2r_a[7:0]) + ov2r_a) * ov2r_a + ov2r_c;
+
+  assign ovlb_p = (ovlb_d + $signed(ovlb_a[15:0])) * ovlb_a;
+  assign ovlbc_p = (ovlbc_d + $signed(ovlbc_a[15:0])) * ovlbc_a + ovlbc_c;
+  always @(posedge clk) begin
+    ovlbp_p <= ovlbp_p + (ovlbp_d + $signed(ovlbp_a[15:0])) * ovlbp_a;
+    ovlbpc_p <= ovlbpc_p + (ovlbpc_d + $signed(ovlbpc_a[15:0])) * ovlbpc_a + ovlbpc_c;
+  end
 endmodule
