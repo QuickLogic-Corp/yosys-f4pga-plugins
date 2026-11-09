@@ -83,6 +83,8 @@
 //   ovlbc   ovlb with + c: PREADD_B_MULT_A_C, D = a[15:0]
 //   ovlbp   ovlb with + p: PREADD_B_MACC, PREG, D = a[15:0]
 //   ovlbpc  ovlb with + p + c: PREADD_B_MACC_C, PREG, D = a[15:0]
+//   minaccc p <= p + (a - d) * a + c, the minuend takes D: PREADD_A_SUB_MACC_C,
+//           PREG
 //
 // X67 ("mreg": m <= (d + a) * a; p = m + c) is not included here yet. A
 // pre-adder-fed multiply with an M register does not fuse its ALU term:
@@ -140,7 +142,8 @@ module dspv4_xpath (
     input signed [15:0] ovlb_d, input signed [19:0] ovlb_a, output signed [36:0] ovlb_p,
     input signed [15:0] ovlbc_d, input signed [19:0] ovlbc_a, input signed [31:0] ovlbc_c, output signed [37:0] ovlbc_p,
     input signed [15:0] ovlbp_d, input signed [19:0] ovlbp_a, output reg signed [49:0] ovlbp_p,
-    input signed [15:0] ovlbpc_d, input signed [19:0] ovlbpc_a, input signed [31:0] ovlbpc_c, output reg signed [49:0] ovlbpc_p
+    input signed [15:0] ovlbpc_d, input signed [19:0] ovlbpc_a, input signed [31:0] ovlbpc_c, output reg signed [49:0] ovlbpc_p,
+    input signed [15:0] minaccc_d, input signed [15:0] minaccc_a, input signed [31:0] minaccc_c, output reg signed [49:0] minaccc_p
 );
   assign na_p = (na_d + na_a) * na_a;
   assign wd_p = (wd_d + wd_a) * wd_a;
@@ -274,5 +277,6 @@ module dspv4_xpath (
   always @(posedge clk) begin
     ovlbp_p <= ovlbp_p + (ovlbp_d + $signed(ovlbp_a[15:0])) * ovlbp_a;
     ovlbpc_p <= ovlbpc_p + (ovlbpc_d + $signed(ovlbpc_a[15:0])) * ovlbpc_a + ovlbpc_c;
+    minaccc_p <= minaccc_p + (minaccc_a - minaccc_d) * minaccc_a + minaccc_c;
   end
 endmodule
