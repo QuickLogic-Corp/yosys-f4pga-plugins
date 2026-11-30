@@ -281,26 +281,48 @@ struct Records {
         return it == bits.end() ? -1 : it->second;
     }
 
+    static Records &store()
+    {
+        static Records records;
+        return records;
+    }
+
     static Records &of(RTLIL::Module *module)
     {
-        static Records store;
         static int generation = 0;
+        Records &records = store();
         const std::string stamp = module->get_string_attribute(kRecordsAttr);
         if (stamp.empty()) {
-            store = Records();
-            store.stamp = stringf("%d", ++generation);
-        } else if (stamp != store.stamp) {
+            records = Records();
+            records.stamp = stringf("%d", ++generation);
+        } else if (stamp != records.stamp) {
             log_error("ql_fp_owner: %s holds owner records this run does not have; run synth_quicklogic -owner_table again\n", log_id(module->name));
         }
-        return store;
+        return records;
     }
 
     void save(RTLIL::Module *module) { module->set_string_attribute(kRecordsAttr, stamp); }
 
+    static bool stamped(RTLIL::Design *design, const std::string &stamp)
+    {
+        for (auto module : design->modules())
+            if (module->get_string_attribute(kRecordsAttr) == stamp)
+                return true;
+        return false;
+    }
+
+    // A copy kept by design -save or -push-copy carries the stamp too and may run -write later.
     static void clear(RTLIL::Module *module)
     {
         module->attributes.erase(kRecordsAttr);
-        of(module);
+        const std::string &stamp = store().stamp;
+        for (auto &it : saved_designs)
+            if (stamped(it.second, stamp))
+                return;
+        for (auto design : pushed_designs)
+            if (stamped(design, stamp))
+                return;
+        store() = Records();
     }
 };
 
