@@ -466,6 +466,9 @@ struct QlDspV4Pass : public Pass {
         log("    -chain_max <number>\n");
         log("        The most DSPs one PCIN chain may hold. 0 and 1 mean no chain,\n");
         log("        and 0 is the default.\n");
+        log("    -owner_names\n");
+        log("        name each QL_DSP4 inside the RTL instance of its multiply and carry\n");
+        log("        the multiply's ql_owner (synth_quicklogic -owner_table).\n");
         log("\n");
     }
 
@@ -480,6 +483,7 @@ struct QlDspV4Pass : public Pass {
         verbose = false;
         // The option must be given on every call.
         chain_max = 0;
+        owner_names = false;
         left_soft = 0;
         absorbed_regs = 0;
         absorb_stall.clear();
@@ -517,6 +521,10 @@ struct QlDspV4Pass : public Pass {
             }
             if (a_Args[argidx] == "-chain_max" && argidx + 1 < a_Args.size()) {
                 chain_max = parse_chain_max(a_Args[++argidx]);
+                continue;
+            }
+            if (a_Args[argidx] == "-owner_names") {
+                owner_names = true;
                 continue;
             }
             break;
@@ -2159,9 +2167,9 @@ struct QlDspV4Pass : public Pass {
         }
 
         const Dspv4Mode &m = dspv4_mode(mode_name);
-        RTLIL::Cell *cell = module->addCell(dspv4_cell_name(module, st.mul), ID(QL_DSP4));
+        RTLIL::Cell *cell = module->addCell(owner_names ? dspv4_cell_name(module, st.mul) : NEW_ID, ID(QL_DSP4));
         dspv4_apply_mode(cell, m);
-        if (st.mul->has_attribute(ID(ql_owner)))
+        if (owner_names && st.mul->has_attribute(ID(ql_owner)))
             cell->set_string_attribute(ID(ql_owner), st.mul->get_string_attribute(ID(ql_owner)));
 
         // C is the adder operand that is neither the product nor the
@@ -3892,6 +3900,7 @@ struct QlDspV4Pass : public Pass {
 
     bool verbose = false;
     int chain_max = 0;
+    bool owner_names = false;
     int left_soft = 0;
     int absorbed_regs = 0;
 
