@@ -27,10 +27,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <fstream>
 #include <functional>
-#include <unordered_map>
+#include <sstream>
 
 USING_YOSYS_NAMESPACE
 PRIVATE_NAMESPACE_BEGIN
@@ -164,28 +163,34 @@ static bool scope_from_flatten_name(const std::string &name, Owner &owner)
     }
 }
 
-// Minimal SHA-256 (FIPS 180-4), for the netlist hash the table is bound by. Fed in pieces, so
-// the BLIF (hundreds of MB on large designs) is hashed without a padded copy.
-struct Sha256 {
+// Minimal SHA-256 (FIPS 180-4), for the netlist hash the table is bound by.
+static std::string sha256_hex(const std::string &data)
+{
+    static const uint32_t k[64] = {
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
+      0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
+      0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
+      0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+      0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+      0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
     uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    uint8_t block[64];
-    size_t used = 0;
-    uint64_t length = 0;
+    auto rotr = [](uint32_t x, int n) { return (x >> n) | (x << (32 - n)); };
 
-    void compress()
-    {
-        static const uint32_t k[64] = {
-          0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
-          0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
-          0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
-          0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
-          0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
-          0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
-        auto rotr = [](uint32_t x, int n) { return (x >> n) | (x << (32 - n)); };
+    // Only the last partial block is copied to pad it: the BLIF runs to hundreds of MB.
+    const size_t full = data.size() - data.size() % 64;
+    std::string msg = data.substr(full);
+    uint64_t bits = uint64_t(data.size()) * 8;
+    msg += char(0x80);
+    while (msg.size() % 64 != 56)
+        msg += char(0);
+    for (int i = 7; i >= 0; i--)
+        msg += char((bits >> (8 * i)) & 0xff);
+    auto byte = [&](size_t i) { return uint32_t(uint8_t(i < full ? data[i] : msg[i - full])); };
+
+    for (size_t chunk = 0; chunk < full + msg.size(); chunk += 64) {
         uint32_t w[64];
         for (int i = 0; i < 16; i++)
-            w[i] =
-              (uint32_t(block[4 * i]) << 24) | (uint32_t(block[4 * i + 1]) << 16) | (uint32_t(block[4 * i + 2]) << 8) | uint32_t(block[4 * i + 3]);
+            w[i] = (byte(chunk + 4 * i) << 24) | (byte(chunk + 4 * i + 1) << 16) | (byte(chunk + 4 * i + 2) << 8) | byte(chunk + 4 * i + 3);
         for (int i = 16; i < 64; i++) {
             uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
             uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
@@ -213,46 +218,10 @@ struct Sha256 {
         h[6] += g;
         h[7] += hh;
     }
-
-    void update(const char *data, size_t n)
-    {
-        length += n;
-        while (n > 0) {
-            const size_t take = std::min(n, sizeof(block) - used);
-            memcpy(block + used, data, take);
-            used += take;
-            data += take;
-            n -= take;
-            if (used == sizeof(block)) {
-                compress();
-                used = 0;
-            }
-        }
-    }
-
-    std::string hex()
-    {
-        const uint64_t bits = length * 8;
-        const char one = char(0x80), zero = 0;
-        update(&one, 1);
-        while (used != 56)
-            update(&zero, 1);
-        for (int i = 7; i >= 0; i--) {
-            const char byte = char((bits >> (8 * i)) & 0xff);
-            update(&byte, 1);
-        }
-        std::string out;
-        for (uint32_t v : h)
-            out += stringf("%08x", v);
-        return out;
-    }
-};
-
-static std::string sha256_hex(const std::string &data)
-{
-    Sha256 sha;
-    sha.update(data.data(), data.size());
-    return sha.hex();
+    std::string hex;
+    for (uint32_t v : h)
+        hex += stringf("%08x", v);
+    return hex;
 }
 
 static std::string json_string(const std::string &text)
@@ -668,89 +637,41 @@ static int guard_names(RTLIL::Module *module)
     return GetSize(clashing);
 }
 
-// The names of a BLIF, each held once; atoms refer to them by number. Unordered_map keeps
-// its keys in place, so the table can point at them.
-struct BlifNames {
-    std::unordered_map<std::string, int> ids;
-    std::vector<const std::string *> text;
-
-    int add(const std::string &name)
-    {
-        auto it = ids.emplace(name, GetSize(text));
-        if (it.second)
-            text.push_back(&it.first->first);
-        return it.first->second;
-    }
-
-    int find(const std::string &name) const
-    {
-        auto it = ids.find(name);
-        return it == ids.end() ? -1 : it->second;
-    }
-
-    const std::string &operator[](int id) const
-    {
-        static const std::string none;
-        return id < 0 ? none : *text[id];
-    }
-
-    int size() const { return GetSize(text); }
-};
-
 struct BlifAtom {
-    int name = -1;
-    int output = -1;
+    std::string name;
     std::string type;
-    std::vector<int> inputs;
-    std::vector<std::pair<int, int>> pins;
+    std::string output;
+    std::vector<std::string> inputs;
+    std::vector<std::pair<std::string, std::string>> pins;
     bool is_names = false;
     bool named = false;
-
-    // A .subckt reads every pin, as far as its first one goes.
-    int first_input() const
-    {
-        if (!type.empty())
-            return pins.empty() ? -1 : pins.front().second;
-        return inputs.empty() ? -1 : inputs.front();
-    }
 };
 
 // The atoms of the top model of a BLIF, named as VPR names them: the .cname when there is
 // one, else the output net. A .subckt without .cname is named by write_table, which knows
 // its port directions.
-static std::vector<BlifAtom> read_blif_atoms(const std::string &text, const std::string &top, BlifNames &names, BlifNames &ports)
+static std::vector<BlifAtom> read_blif_atoms(const std::string &text, const std::string &top)
 {
     std::vector<BlifAtom> atoms;
-    std::string line;
-    std::vector<std::string> tokens;
+    std::string raw, line;
     bool in_model = false;
-    for (size_t pos = 0; pos < text.size();) {
-        size_t end = text.find('\n', pos);
+    for (size_t pos = 0, end; pos < text.size(); pos = end + 1) {
+        end = text.find('\n', pos);
         if (end == std::string::npos)
             end = text.size();
-        size_t len = end - pos;
-        const size_t start = pos;
-        pos = end + 1;
-        if (len > 0 && text[start + len - 1] == '\r')
-            len--;
-        if (len > 0 && text[start + len - 1] == '\\') {
-            line.append(text, start, len - 1);
-            line += ' ';
+        raw.assign(text, pos, end - pos);
+        if (!raw.empty() && raw.back() == '\r')
+            raw.pop_back();
+        if (!raw.empty() && raw.back() == '\\') {
+            line += raw.substr(0, raw.size() - 1) + " ";
             continue;
         }
-        line.append(text, start, len);
-        tokens.clear();
-        for (size_t i = 0; i < line.size();) {
-            while (i < line.size() && std::isspace((unsigned char)line[i]))
-                i++;
-            size_t j = i;
-            while (j < line.size() && !std::isspace((unsigned char)line[j]))
-                j++;
-            if (j > i)
-                tokens.emplace_back(line, i, j - i);
-            i = j;
-        }
+        line += raw;
+        std::istringstream words(line);
         line.clear();
+        std::vector<std::string> tokens;
+        for (std::string word; words >> word;)
+            tokens.push_back(word);
         if (tokens.empty())
             continue;
         const std::string &cmd = tokens.front();
@@ -763,44 +684,43 @@ static std::vector<BlifAtom> read_blif_atoms(const std::string &text, const std:
         } else if (cmd == ".names" && tokens.size() >= 2) {
             BlifAtom atom;
             atom.is_names = true;
-            for (size_t i = 1; i + 1 < tokens.size(); i++)
-                atom.inputs.push_back(names.add(tokens[i]));
-            atom.output = atom.name = names.add(tokens.back());
-            atoms.push_back(std::move(atom));
+            atom.output = tokens.back();
+            atom.inputs.assign(tokens.begin() + 1, tokens.end() - 1);
+            atom.name = atom.output;
+            atoms.push_back(atom);
         } else if ((cmd == ".subckt" || cmd == ".gate") && tokens.size() >= 2) {
             BlifAtom atom;
             atom.type = tokens[1];
             for (size_t i = 2; i < tokens.size(); i++) {
                 size_t eq = tokens[i].find('=');
-                if (eq != std::string::npos)
-                    atom.pins.push_back({ports.add(tokens[i].substr(0, eq)), names.add(tokens[i].substr(eq + 1))});
+                if (eq != std::string::npos) {
+                    atom.inputs.push_back(tokens[i].substr(eq + 1));
+                    atom.pins.push_back({tokens[i].substr(0, eq), tokens[i].substr(eq + 1)});
+                }
             }
-            atoms.push_back(std::move(atom));
+            atoms.push_back(atom);
         } else if (cmd == ".latch" && tokens.size() >= 3) {
             BlifAtom atom;
-            atom.inputs.push_back(names.add(tokens[1]));
+            atom.inputs.push_back(tokens[1]);
             if (tokens.size() >= 5)
-                atom.inputs.push_back(names.add(tokens[4]));
-            atom.output = atom.name = names.add(tokens[2]);
-            atoms.push_back(std::move(atom));
+                atom.inputs.push_back(tokens[4]);
+            atom.output = atom.name = tokens[2];
+            atoms.push_back(atom);
         } else if (cmd == ".cname" && tokens.size() >= 2 && !atoms.empty()) {
-            atoms.back().name = names.add(tokens[1]);
+            atoms.back().name = tokens[1];
             atoms.back().named = true;
         }
     }
     return atoms;
 }
 
-static std::string port_name(const BlifNames &ports, int pin) { return ports[pin].substr(0, ports[pin].find('[')); }
-
 // VPR sweeps a block none of whose outputs has a sink, pass after pass until nothing more goes,
 // so such an atom is not in the .net. A .subckt whose cell is unknown is kept, its pins taken
 // for inputs.
-static std::vector<bool> vpr_swept(const std::vector<BlifAtom> &atoms, const std::vector<RTLIL::Cell *> &cells, const BlifNames &ports,
-                                   const std::vector<bool> &top_output)
+static std::vector<bool> vpr_swept(const std::vector<BlifAtom> &atoms, const std::vector<RTLIL::Cell *> &cells, const pool<std::string> &top_outputs)
 {
     const size_t n = atoms.size();
-    std::vector<std::vector<int>> ins(n), outs(n);
+    std::vector<std::vector<std::string>> ins(n), outs(n);
     std::vector<bool> keep(n, false), swept(n, false);
     for (size_t i = 0; i < n; i++) {
         if (atoms[i].type.empty()) {
@@ -808,25 +728,27 @@ static std::vector<bool> vpr_swept(const std::vector<BlifAtom> &atoms, const std
             outs[i] = {atoms[i].output};
             continue;
         }
-        for (auto &pin : atoms[i].pins)
-            (cells[i] && cells[i]->output(RTLIL::escape_id(port_name(ports, pin.first))) ? outs[i] : ins[i]).push_back(pin.second);
+        for (auto &pin : atoms[i].pins) {
+            const std::string port = pin.first.substr(0, pin.first.find('['));
+            (cells[i] && cells[i]->output(RTLIL::escape_id(port)) ? outs[i] : ins[i]).push_back(pin.second);
+        }
         keep[i] = !cells[i];
     }
-    std::vector<int> sinks(top_output.size(), 0);
-    for (size_t net = 0; net < top_output.size(); net++)
-        sinks[net] += top_output[net];
+    dict<std::string, int> sinks;
+    for (auto &net : top_outputs)
+        sinks[net]++;
     for (size_t i = 0; i < n; i++)
-        for (int net : ins[i])
+        for (auto &net : ins[i])
             sinks[net]++;
     for (bool changed = true; changed;) {
         changed = false;
         for (size_t i = 0; i < n; i++) {
             if (swept[i] || keep[i])
                 continue;
-            if (std::any_of(outs[i].begin(), outs[i].end(), [&](int net) { return sinks[net] > 0; }))
+            if (std::any_of(outs[i].begin(), outs[i].end(), [&](const std::string &net) { return sinks.count(net) && sinks.at(net) > 0; }))
                 continue;
             swept[i] = changed = true;
-            for (int net : ins[i])
+            for (auto &net : ins[i])
                 sinks[net]--;
         }
     }
@@ -835,125 +757,112 @@ static std::vector<bool> vpr_swept(const std::vector<BlifAtom> &atoms, const std
 
 static void write_table(RTLIL::Module *module, const std::string &table_file, const std::string &blif_file, const std::string &front_end)
 {
-    // Parse and hash the BLIF first and drop its text: on large designs it runs to hundreds
-    // of MB, and the netlist maps below are the other large part of this pass.
-    std::string netlist_sha;
-    BlifNames names, ports;
-    std::vector<BlifAtom> atoms;
-    {
-        std::ifstream blif_in(blif_file, std::ios::binary);
-        if (!blif_in)
-            log_error("ql_fp_owner: cannot read %s\n", blif_file.c_str());
-        const std::string blif((std::istreambuf_iterator<char>(blif_in)), std::istreambuf_iterator<char>());
-        netlist_sha = sha256_hex(blif);
-        atoms = read_blif_atoms(blif, blif_name(module->name), names, ports);
-    }
+    std::ifstream blif_in(blif_file, std::ios::binary);
+    if (!blif_in)
+        log_error("ql_fp_owner: cannot read %s\n", blif_file.c_str());
+    std::string blif((std::istreambuf_iterator<char>(blif_in)), std::istreambuf_iterator<char>());
+    // Hashed and parsed before the netlist maps are built, so its text is gone by then.
+    const std::string netlist_sha = sha256_hex(blif);
+    std::vector<BlifAtom> atoms = read_blif_atoms(blif, blif_name(module->name));
+    std::string().swap(blif);
 
     OwnerWorker worker(module, true);
     dict<std::string, int> late;
     worker.assign(late);
     for (auto &it : late)
         log("%s since -assign: %d cell(s)\n", it.first.c_str(), it.second);
+    // Only -assign walks the netlist.
     worker.driver = decltype(worker.driver)();
     worker.readers = decltype(worker.readers)();
     worker.owners_cache = decltype(worker.owners_cache)();
 
-    // Only names the BLIF uses can be looked up, so only those are kept.
-    std::vector<RTLIL::Cell *> by_name(names.size(), nullptr), net_driver(names.size(), nullptr);
+    dict<std::string, RTLIL::Cell *> by_name;
+    dict<std::string, RTLIL::Cell *> net_driver;
     for (auto cell : module->cells()) {
-        const int id = names.find(blif_name(cell->name));
-        if (id >= 0)
-            by_name[id] = cell;
+        by_name[blif_name(cell->name)] = cell;
         for (auto &conn : cell->connections())
             if (cell->output(conn.first))
-                for (auto bit : conn.second) {
-                    auto found = worker.aliases.find(worker.sigmap(bit));
-                    if (found == worker.aliases.end())
-                        continue;
-                    for (auto &alias : found->second) {
-                        const int net = names.find(blif_bit_name(alias));
-                        if (net >= 0)
-                            net_driver[net] = cell;
-                    }
-                }
+                for (auto bit : conn.second)
+                    for (auto &alias : worker.aliases[worker.sigmap(bit)])
+                        net_driver[blif_bit_name(alias)] = cell;
     }
-    auto driver_of = [&](int net) { return net < 0 ? nullptr : net_driver[net]; };
 
+    struct Row {
+        std::string name, type, rule;
+        RTLIL::Cell *owned_by = nullptr;
+    };
+    std::vector<Row> rows;
+    dict<std::string, int> counts;
     std::vector<RTLIL::Cell *> cells(atoms.size(), nullptr);
     for (size_t i = 0; i < atoms.size(); i++) {
         BlifAtom &atom = atoms[i];
         RTLIL::Cell *&cell = cells[i];
         if (atom.named) {
-            cell = by_name[atom.name];
+            auto it = by_name.find(atom.name);
+            if (it != by_name.end())
+                cell = it->second;
         } else if (atom.type.empty() && !atom.inputs.empty()) {
             // Without .cname (-no_iname, -rel_ip_blif) a .names or .latch is the cell driving
             // its output net -- unless it is a buffer write_blif added, whose input that same
             // cell drives.
-            RTLIL::Cell *drv = driver_of(atom.output);
-            if (drv) {
-                const bool buffer = atom.is_names && atom.inputs.size() == 1 && driver_of(atom.inputs.front()) == drv;
+            auto drv = net_driver.find(atom.output);
+            if (drv != net_driver.end()) {
+                auto in = net_driver.find(atom.inputs.front());
+                const bool buffer = atom.is_names && atom.inputs.size() == 1 && in != net_driver.end() && in->second == drv->second;
                 if (!buffer)
-                    cell = drv;
+                    cell = drv->second;
             }
         } else if (!atom.type.empty()) {
             // Without .cname (-rel_ip_blif) VPR names a .subckt after the net on its first
             // output pin.
             for (auto &pin : atom.pins) {
-                RTLIL::Cell *drv = driver_of(pin.second);
-                if (!drv || RTLIL::unescape_id(drv->type) != atom.type)
+                auto drv = net_driver.find(pin.second);
+                if (drv == net_driver.end() || RTLIL::unescape_id(drv->second->type) != atom.type)
                     continue;
-                if (drv->output(RTLIL::escape_id(port_name(ports, pin.first)))) {
-                    cell = drv;
+                const std::string port = pin.first.substr(0, pin.first.find('['));
+                if (drv->second->output(RTLIL::escape_id(port))) {
+                    cell = drv->second;
                     atom.name = pin.second;
                     break;
                 }
             }
         }
     }
-    std::vector<bool> top_output(names.size(), false);
+    pool<std::string> top_outputs;
     for (auto wire : module->wires())
         if (wire->port_output)
-            for (auto bit : RTLIL::SigSpec(wire)) {
-                const int net = names.find(blif_bit_name(bit));
-                if (net >= 0)
-                    top_output[net] = true;
-            }
-    const std::vector<bool> swept = vpr_swept(atoms, cells, ports, top_output);
-
-    // A row's type, owners and rule, worked out again when it is written rather than kept.
-    auto describe = [&](size_t i, std::string &type, Owners &owners) -> std::string {
-        const BlifAtom &atom = atoms[i];
-        if (RTLIL::Cell *cell = cells[i]) {
-            type = RTLIL::unescape_id(cell->type);
-            owners = OwnerWorker::owners_of(cell);
-            return cell->get_string_attribute(kRuleAttr);
-        }
-        if (atom.is_names && atom.inputs.empty()) {
-            type = "$const";
-            owners = {Owner{}};
-            return "top";
-        }
-        // A buffer write_blif adds for a connection: owned with what drives it.
-        type = atom.is_names ? "$lut" : "";
-        if (RTLIL::Cell *drv = driver_of(atom.first_input())) {
-            owners = OwnerWorker::owners_of(drv);
-            return "inferred_fanin";
-        }
-        owners = {Owner{}};
-        return "top";
-    };
-
-    std::vector<size_t> rows;
-    dict<std::string, int> counts;
+            for (auto bit : RTLIL::SigSpec(wire))
+                top_outputs.insert(blif_bit_name(bit));
+    const std::vector<bool> swept = vpr_swept(atoms, cells, top_outputs);
     for (size_t i = 0; i < atoms.size(); i++) {
         if (swept[i])
             continue;
-        std::string type;
-        Owners owners;
-        counts[describe(i, type, owners)]++;
-        rows.push_back(i);
+        const BlifAtom &atom = atoms[i];
+        RTLIL::Cell *cell = cells[i];
+        Row row;
+        row.name = atom.name;
+        if (cell) {
+            row.type = RTLIL::unescape_id(cell->type);
+            row.owned_by = cell;
+            row.rule = cell->get_string_attribute(kRuleAttr);
+        } else if (atom.is_names && atom.inputs.empty()) {
+            row.type = "$const";
+            row.rule = "top";
+        } else {
+            // A buffer write_blif adds for a connection: owned with what drives it.
+            row.type = atom.is_names ? "$lut" : "";
+            auto drv = atom.inputs.empty() ? net_driver.end() : net_driver.find(atom.inputs.front());
+            if (drv != net_driver.end()) {
+                row.owned_by = drv->second;
+                row.rule = "inferred_fanin";
+            } else {
+                row.rule = "top";
+            }
+        }
+        counts[row.rule]++;
+        rows.push_back(row);
     }
-    std::sort(rows.begin(), rows.end(), [&](size_t a, size_t b) { return names[atoms[a].name] < names[atoms[b].name]; });
+    std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.name < b.name; });
 
     std::vector<std::pair<Owner, std::string>> instances;
     for (auto &line : split(module->get_string_attribute(kTreeAttr), '\n')) {
@@ -977,15 +886,13 @@ static void write_table(RTLIL::Module *module, const std::string &table_file, co
             << "}";
     out << "\n  ],\n";
     out << "  \"atoms\": [";
-    for (size_t r = 0; r < rows.size(); r++) {
-        std::string type;
-        Owners owners;
-        const std::string rule = describe(rows[r], type, owners);
-        std::string paths;
-        for (size_t j = 0; j < owners.size(); j++)
-            paths += (j ? ", " : "") + json_path(owners[j]);
-        out << (r ? ",\n" : "\n") << "    {\"name\": " << json_string(names[atoms[rows[r]].name]) << ", \"type\": " << json_string(type)
-            << ", \"owners\": [" << paths << "], \"rule\": " << json_string(rule) << "}";
+    for (size_t i = 0; i < rows.size(); i++) {
+        const Owners row_owners = rows[i].owned_by ? OwnerWorker::owners_of(rows[i].owned_by) : Owners{Owner{}};
+        std::string owners;
+        for (size_t j = 0; j < row_owners.size(); j++)
+            owners += (j ? ", " : "") + json_path(row_owners[j]);
+        out << (i ? ",\n" : "\n") << "    {\"name\": " << json_string(rows[i].name) << ", \"type\": " << json_string(rows[i].type)
+            << ", \"owners\": [" << owners << "], \"rule\": " << json_string(rows[i].rule) << "}";
     }
     out << "\n  ]\n}\n";
 
