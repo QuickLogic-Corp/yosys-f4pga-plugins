@@ -620,6 +620,9 @@ struct QlDspV4Pass : public Pass {
         log("    -no_pcin17\n");
         log("        Do not make PCIN>>17 links for wide multiply pieces.\n");
         log("        On by default.\n");
+        log("    -owner_names\n");
+        log("        name each QL_DSP4 inside the RTL instance of its multiply and carry\n");
+        log("        the multiply's ql_owner (synth_quicklogic -owner_table).\n");
         log("\n");
     }
 
@@ -634,6 +637,7 @@ struct QlDspV4Pass : public Pass {
         verbose = false;
         // The option must be given on every call.
         chain_max = 0;
+        owner_names = false;
         left_soft = 0;
         absorbed_regs = 0;
         absorb_stall.clear();
@@ -679,6 +683,10 @@ struct QlDspV4Pass : public Pass {
             }
             if (a_Args[argidx] == "-no_pcin17") {
                 pcin17 = false;
+                continue;
+            }
+            if (a_Args[argidx] == "-owner_names") {
+                owner_names = true;
                 continue;
             }
             break;
@@ -2355,9 +2363,9 @@ struct QlDspV4Pass : public Pass {
         }
 
         const Dspv4Mode &m = dspv4_mode(mode_name);
-        RTLIL::Cell *cell = module->addCell(dspv4_cell_name(module, st.mul), ID(QL_DSP4));
+        RTLIL::Cell *cell = module->addCell(owner_names ? dspv4_cell_name(module, st.mul) : NEW_ID, ID(QL_DSP4));
         dspv4_apply_mode(cell, m);
-        if (st.mul->has_attribute(ID(ql_owner)))
+        if (owner_names && st.mul->has_attribute(ID(ql_owner)))
             cell->set_string_attribute(ID(ql_owner), st.mul->get_string_attribute(ID(ql_owner)));
 
         // C is the adder operand that is neither the product nor the
@@ -4535,6 +4543,7 @@ struct QlDspV4Pass : public Pass {
     bool pcin17 = true;
     int pcin17_links_made = 0;
     pool<RTLIL::Cell *> pcout_in_use;
+    bool owner_names = false;
     int left_soft = 0;
     int absorbed_regs = 0;
 
