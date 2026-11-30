@@ -21,6 +21,7 @@
 #include "kernel/register.h"
 #include "kernel/rtlil.h"
 #include "kernel/sigtools.h"
+#include "ql-chain-max.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -234,6 +235,17 @@ struct SynthQuickLogicPass : public ScriptPass {
         log("        multiplies too wide for one cell's 32x18 ports are split with\n");
         log("        mul2dsp.v and inferred piecewise.\n");
         log("\n");
+        log("    -chain_max <number>\n");
+        log("        With -dspv4 and without -synplify: the most DSPs one PCIN chain\n");
+        log("        may hold, counting the cells joined by PCIN>>17 links too.\n");
+        log("        Passed to ql_dspv4. 0 and 1 make no plain PCIN link, and 0 is\n");
+        log("        the default. PCIN>>17 links are still made then, at most two\n");
+        log("        DSPs per chain; -no_pcin17 turns them off.\n");
+        log("\n");
+        log("    -no_pcin17\n");
+        log("        With -dspv4 and without -synplify: disable PCIN>>17 cascade links\n");
+        log("        (MULT_ADD_PCIN17). The pass still runs; no links are made.\n");
+        log("\n");
         log("    -no_tdpram\n");
         log("        By default infer TDP BRAM for architectures that support them.\n");
         log("        Specifying this switch infer SDP BRAM only.\n");
@@ -254,8 +266,8 @@ struct SynthQuickLogicPass : public ScriptPass {
         log("\n");
     }
 
-    string top_opt, edif_file, blif_file, clocks_file, family, currmodule, verilog_file, use_dsp_cfg_params, lib_path, mince_num, custom_abc_script,
-      de, carry_min_width, cmp2lut_width, small_mul_width;
+    string top_opt, edif_file, blif_file, clocks_file, family, currmodule, verilog_file, use_dsp_cfg_params, lib_path, mince_num, chain_max,
+      custom_abc_script, de, carry_min_width, cmp2lut_width, small_mul_width;
     bool keepSynPreserve;
     bool nodsp;
     bool inferAdder;
@@ -270,6 +282,7 @@ struct SynthQuickLogicPass : public ScriptPass {
     bool bramecc;
     bool dspv2;
     bool dspv4;
+    bool nopcin17;
     bool notdpram;
     bool noOpt;
     bool synplify;
@@ -326,6 +339,8 @@ struct SynthQuickLogicPass : public ScriptPass {
         use_dsp_cfg_params = "";
         lib_path = "+/quicklogic/";
         mince_num = "";
+        chain_max = "";
+        nopcin17 = false;
         de = "";
         carry_min_width = "";
         cmp2lut_width = std::to_string(kDefaultCmp2lutWidth);
@@ -414,6 +429,24 @@ struct SynthQuickLogicPass : public ScriptPass {
         }
     }
 
+    // -chain_max and -no_pcin17 go on every ql_dspv4 call: the pass resets
+    // its own copies between calls.
+    std::string chain_max_option() const { return chain_max.empty() ? "" : " -chain_max " + chain_max; }
+    std::string no_pcin17_option() const { return nopcin17 ? " -no_pcin17" : ""; }
+
+    // -chain_max reaches ql_dspv4 only on the native -dspv4 path with DSPs mapped.
+    void warn_if_chain_max_ignored() const
+    {
+        if (chain_max.empty())
+            return;
+        if (!dspv4)
+            log_warning("-chain_max is ignored: it applies only with -dspv4.\n");
+        else if (synplify)
+            log_warning("-chain_max is ignored: ql_dspv4 does not run with -synplify.\n");
+        else if (nodsp)
+            log_warning("-chain_max is ignored: ql_dspv4 does not run with -no_dsp.\n");
+    }
+
     // Fill the option members from the command line. Returns the index of
     // the first non-option argument.
     size_t parse_options(const std::vector<std::string> &args, std::string &run_from, std::string &run_to)
@@ -448,6 +481,7 @@ struct SynthQuickLogicPass : public ScriptPass {
           {"-bramecc", &bramecc, true},
           {"-dspv2", &dspv2, true},
           {"-dspv4", &dspv4, true},
+          {"-no_pcin17", &nopcin17, true},
           {"-no_tdpram", &notdpram, true},
           {"-synplify", &synplify, true},
           {"-keep_syn_preserve", &keepSynPreserve, true},
@@ -470,6 +504,10 @@ struct SynthQuickLogicPass : public ScriptPass {
             }
             if (arg == "-rel_ip_blif" && has_value) {
                 rel_ip_blif_files.push_back(args[++argidx]);
+                continue;
+            }
+            if (arg == "-chain_max" && has_value) {
+                chain_max = std::to_string(parse_chain_max(args[++argidx]));
                 continue;
             }
             if (arg == "-use_dsp_cfg_params") {
@@ -530,6 +568,8 @@ struct SynthQuickLogicPass : public ScriptPass {
         //   -dspv4           : ql_dspv4 infers QL_DSP4 from RTL directly,
         //                      dsp4_logical_map.v lowers.
         // Until Phase 2 the second had no implementation and was refused here.
+
+        warn_if_chain_max_ignored();
 
         if (family == "qlf_k4n8") {
             nosdff = true;
@@ -1124,7 +1164,7 @@ struct SynthQuickLogicPass : public ScriptPass {
                             //
                             // Multiplies the DSP cannot hold stay as $mul for the
                             // ordinary soft path, each named by a log_debug (IN-7).
-                            run(with_owner_names("ql_dspv4"));
+                            run(with_owner_names("ql_dspv4") + chain_max_option() + no_pcin17_option());
 
                             // Wide multiplies. ql_dspv4 above only takes what
                             // fits one cell's 32x18 ports, so a 48x32 was still
@@ -1172,7 +1212,7 @@ struct SynthQuickLogicPass : public ScriptPass {
                                 run("wreduce");
                             }
                             run("select -clear");
-                            run(with_owner_names("ql_dspv4"));
+                            run(with_owner_names("ql_dspv4") + chain_max_option() + no_pcin17_option());
                             // Restore the multiplies mul2dsp declined as too
                             // narrow. Last, so they stay a distinct type across
                             // the run above and MINWIDTH keeps meaning something
@@ -1244,28 +1284,31 @@ struct SynthQuickLogicPass : public ScriptPass {
                             // and direct instantiation. Warn here about configurations
                             // whose arithmetic wraps silently.
                             run("ql_dsp4_check");
-                            // Phase 2: decompose each monolithic QL_DSP4 into the
-                            // dsp4_logical operating-mode leaf cells (mult / alu /
-                            // pre-adder / rss / bit-sliced registers) so the netlist
-                            // packs onto the DSPV4 tile. Pure Verilog techmap.
-                            // Its leaves are named after the QL_DSP4 they replace, so
-                            // record that name's owner first.
-                            if (help_mode || !owner_table.empty())
-                                run("ql_fp_owner -record", "(if -owner_table)");
-                            // Synplify resets a register packed into P through RSTN and
-                            // ties ACCRSTN high, while the DSP clears P on ACCRSTN alone.
-                            // SYNPLIFY_P_RESET_ON_RSTN makes the map clear the accumulator
-                            // on RSTN & ACCRSTN for Synplify netlists only. Remove once
-                            // Synplify drives ACCRSTN for the P register.
-                            run(std::string("techmap ") + (synplify ? "-D SYNPLIFY_P_RESET_ON_RSTN " : "") + "-map " + lib_path + family +
-                                "/dsp4_logical_map.v");
-                            // The techmap leaves a QL_DSP4 it refuses as it is, with no
-                            // message, and that cell would reach the BLIF with no model
-                            // for it. Say why, then stop here, while the cell is still in
-                            // the design.
-                            run("ql_dsp4_explain");
-                            run("select -assert-none t:QL_DSP4");
-                            run("opt_clean -purge");
+                            run("ql_dsp4_chain_report");
+                            if (check_label("dsp4_lower")) {
+                                // Phase 2: decompose each monolithic QL_DSP4 into the
+                                // dsp4_logical operating-mode leaf cells (mult / alu /
+                                // pre-adder / rss / bit-sliced registers) so the netlist
+                                // packs onto the DSPV4 tile. Pure Verilog techmap.
+                                // Its leaves are named after the QL_DSP4 they replace, so
+                                // record that name's owner first.
+                                if (help_mode || !owner_table.empty())
+                                    run("ql_fp_owner -record", "(if -owner_table)");
+                                // Synplify resets a register packed into P through RSTN and
+                                // ties ACCRSTN high, while the DSP clears P on ACCRSTN alone.
+                                // SYNPLIFY_P_RESET_ON_RSTN makes the map clear the accumulator
+                                // on RSTN & ACCRSTN for Synplify netlists only. Remove once
+                                // Synplify drives ACCRSTN for the P register.
+                                run(std::string("techmap ") + (synplify ? "-D SYNPLIFY_P_RESET_ON_RSTN " : "") + "-map " + lib_path + family +
+                                    "/dsp4_logical_map.v");
+                                // The techmap leaves a QL_DSP4 it refuses as it is, with no
+                                // message, and that cell would reach the BLIF with no model
+                                // for it. Say why, then stop here, while the cell is still in
+                                // the design.
+                                run("ql_dsp4_explain");
+                                run("select -assert-none t:QL_DSP4");
+                                run("opt_clean -purge");
+                            }
                         } else {
                             run("ql_dspv2_types");
                         }
