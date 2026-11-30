@@ -120,6 +120,23 @@ struct SynthQuickLogicPass : public ScriptPass {
         log("        write the design to the specified BLIF file. Writing of an output file\n");
         log("        is omitted if this parameter is not specified.\n");
         log("\n");
+        log("    -owner_table <file>\n");
+        log("        write the owner table (schema version 2) for the BLIF: which RTL instance\n");
+        log("        owns each atom, by ql_fp_owner's rule, and the instance tree. Needs -blif.\n");
+        log("        It also names VPR atoms after their cells (write_blif -cname -iname, with\n");
+        log("        clash renames), flattens with -scopename, and keeps the RTL instance in\n");
+        log("        merged BRAM and DSP-V4 cell names. Without it, the BLIF is written as\n");
+        log("        before: VPR names each atom after its output net.\n");
+        log("\n");
+        log("    -owner_front_end <name>\n");
+        log("        the front end named in the owner table: yosys (default), verific or\n");
+        log("        synplify (the default with -synplify). Needs -owner_table.\n");
+        log("\n");
+        log("    -no_iname\n");
+        log("        write .cname for .subckt cells only (flip-flops, BRAMs, DSPs), not for\n");
+        log("        LUTs, so VPR names each LUT after its output net. LUT names in the owner\n");
+        log("        table and in VPR can then differ. Needs -owner_table.\n");
+        log("\n");
         log("    -rel_ip_blif <file>\n");
         log("        link a pre-synthesized IP netlist (extended BLIF with relative-placement\n");
         log("        .attr annotations) in place of the IP's empty (* blackbox *) stub after\n");
@@ -257,6 +274,28 @@ struct SynthQuickLogicPass : public ScriptPass {
     bool noOpt;
     bool synplify;
     std::vector<std::string> rel_ip_blif_files;
+    std::string owner_table, owner_front_end;
+    bool no_iname;
+
+    // Everything the owner table needs that changes the netlist or its names is tied to
+    // -owner_table. Without it, synthesis matches the flow from before the owner table.
+    bool owner_names() const { return !owner_table.empty(); }
+
+    void run_flatten()
+    {
+        if (help_mode)
+            run("flatten [-scopename]", "(-scopename if -owner_table)");
+        else
+            run(owner_names() ? "flatten -scopename" : "flatten");
+    }
+
+    // A pass that names cells after their RTL instance only when asked (-owner_names).
+    std::string with_owner_names(const std::string &command) const
+    {
+        if (help_mode)
+            return command + " [-owner_names]";
+        return owner_names() ? command + " -owner_names" : command;
+    }
 
     void clear_flags() override
     {
@@ -293,6 +332,9 @@ struct SynthQuickLogicPass : public ScriptPass {
         small_mul_width = std::to_string(kDefaultSmallMulWidth);
         keepSynPreserve = true;
         rel_ip_blif_files.clear();
+        owner_table = "";
+        owner_front_end = "";
+        no_iname = false;
     }
 
     pool<RTLIL::Wire *> find_clock_wires(RTLIL::Module *mod)
@@ -389,6 +431,8 @@ struct SynthQuickLogicPass : public ScriptPass {
           {"-carry_min_width", &carry_min_width},
           {"-cmp2lut_width", &cmp2lut_width},
           {"-small_mul_width", &small_mul_width},
+          {"-owner_table", &owner_table},
+          {"-owner_front_end", &owner_front_end},
         };
         const SwitchOption switch_options[] = {
           {"-no_dsp", &nodsp, true},
@@ -408,6 +452,7 @@ struct SynthQuickLogicPass : public ScriptPass {
           {"-synplify", &synplify, true},
           {"-keep_syn_preserve", &keepSynPreserve, true},
           {"-no_keep_syn_preserve", &keepSynPreserve, false},
+          {"-no_iname", &no_iname, true},
         };
 
         size_t argidx;
@@ -512,6 +557,14 @@ struct SynthQuickLogicPass : public ScriptPass {
             log_cmd_error("This command only operates on fully selected designs!\n");
 
         finalize_options(design);
+        if (!owner_table.empty() && blif_file.empty())
+            log_cmd_error("-owner_table needs -blif: the table describes the BLIF\n");
+        if (owner_table.empty() && no_iname)
+            log_cmd_error("-no_iname needs -owner_table: without it the BLIF has no .cname lines\n");
+        if (owner_table.empty() && !owner_front_end.empty())
+            log_cmd_error("-owner_front_end needs -owner_table: it names the front end in the table\n");
+        if (owner_front_end.empty())
+            owner_front_end = synplify ? "synplify" : "yosys";
 
         log_header(design, "Executing SYNTH_QUICKLOGIC pass.\n");
         log_push();
@@ -782,7 +835,7 @@ struct SynthQuickLogicPass : public ScriptPass {
         if (help_mode) {
             run("read_blif -wideports <file>", "(for each -rel_ip_blif file)");
             run("setattr -set keep 1 a:REL_MACRO_TYPE");
-            run("flatten");
+            run_flatten();
             run("opt_expr");
             run("opt_lut", "(unless -no_opt)");
             run("setattr -unset keep a:REL_MACRO_TYPE");
@@ -808,7 +861,7 @@ struct SynthQuickLogicPass : public ScriptPass {
 
         // keep stops opt_lut from merging an annotated LUT into a neighbour.
         run("setattr -set keep 1 a:REL_MACRO_TYPE");
-        run("flatten");
+        run_flatten();
         // Fold the constants the linked netlist still carries. opt_expr never
         // rewrites $lut cells, so the annotated LUTs are safe.
         run("opt_expr");
@@ -903,6 +956,9 @@ struct SynthQuickLogicPass : public ScriptPass {
                 // Full behavioural QL_DSPV2.v is only used by the dspv2->dspv1
                 // translation path.
                 run("read_verilog " + family_path + "/QL_DSPV2.v");
+                // It also defines VCC and GND as modules; ql_cell_lib keeps their cells out of the owner tree.
+                if (help_mode || owner_names())
+                    run("setattr -mod -set ql_cell_lib 1 VCC GND", "(if -owner_table)");
             }
             if (dspv4 && family == "qlf_k6n10f") {
                 // V4 path: read the QL_DSP4 base-cell primitive (the conversion
@@ -932,7 +988,11 @@ struct SynthQuickLogicPass : public ScriptPass {
                 // "Subckt instantiates model 'dff'".
                 run("ql_io_translate");
                 run("proc");
-                run("flatten");
+                if (help_mode || !owner_table.empty())
+                    run("ql_fp_owner -tree", "(if -owner_table)");
+                run_flatten();
+                if (help_mode || !owner_table.empty())
+                    run("ql_fp_owner -record", "(if -owner_table)");
                 run("opt -nodffe -nosdff");
                 run("fsm");
                 run("wreduce");
@@ -941,7 +1001,11 @@ struct SynthQuickLogicPass : public ScriptPass {
                 run("share");
             } else {
                 run("proc");
-                run("flatten");
+                if (help_mode || !owner_table.empty())
+                    run("ql_fp_owner -tree", "(if -owner_table)");
+                run_flatten();
+                if (help_mode || !owner_table.empty())
+                    run("ql_fp_owner -record", "(if -owner_table)");
                 if (help_mode || keepSynPreserve) {
                     // Register copies made for fanout carry syn_preserve; opt_merge would fold them.
                     run("setattr -set keep 1 a:syn_preserve %ci1 t:$*dff* %i", "(unless -no_keep_syn_preserve)");
@@ -1060,7 +1124,7 @@ struct SynthQuickLogicPass : public ScriptPass {
                             //
                             // Multiplies the DSP cannot hold stay as $mul for the
                             // ordinary soft path, each named by a log_debug (IN-7).
-                            run("ql_dspv4");
+                            run(with_owner_names("ql_dspv4"));
 
                             // Wide multiplies. ql_dspv4 above only takes what
                             // fits one cell's 32x18 ports, so a 48x32 was still
@@ -1108,7 +1172,7 @@ struct SynthQuickLogicPass : public ScriptPass {
                                 run("wreduce");
                             }
                             run("select -clear");
-                            run("ql_dspv4");
+                            run(with_owner_names("ql_dspv4"));
                             // Restore the multiplies mul2dsp declined as too
                             // narrow. Last, so they stay a distinct type across
                             // the run above and MINWIDTH keeps meaning something
@@ -1184,7 +1248,17 @@ struct SynthQuickLogicPass : public ScriptPass {
                             // dsp4_logical operating-mode leaf cells (mult / alu /
                             // pre-adder / rss / bit-sliced registers) so the netlist
                             // packs onto the DSPV4 tile. Pure Verilog techmap.
-                            run("techmap -map " + lib_path + family + "/dsp4_logical_map.v");
+                            // Its leaves are named after the QL_DSP4 they replace, so
+                            // record that name's owner first.
+                            if (help_mode || !owner_table.empty())
+                                run("ql_fp_owner -record", "(if -owner_table)");
+                            // Synplify resets a register packed into P through RSTN and
+                            // ties ACCRSTN high, while the DSP clears P on ACCRSTN alone.
+                            // SYNPLIFY_P_RESET_ON_RSTN makes the map clear the accumulator
+                            // on RSTN & ACCRSTN for Synplify netlists only. Remove once
+                            // Synplify drives ACCRSTN for the P register.
+                            run(std::string("techmap ") + (synplify ? "-D SYNPLIFY_P_RESET_ON_RSTN " : "") + "-map " + lib_path + family +
+                                "/dsp4_logical_map.v");
                             // The techmap leaves a QL_DSP4 it refuses as it is, with no
                             // message, and that cell would reach the BLIF with no model
                             // for it. Say why, then stop here, while the cell is still in
@@ -1234,6 +1308,9 @@ struct SynthQuickLogicPass : public ScriptPass {
             if (!noOpt) {
                 run("opt_clean");
             }
+            // memory_libmap names each BRAM after its memory, so record the memory's owner.
+            if (help_mode || !owner_table.empty())
+                run("ql_fp_owner -record", "(if -owner_table)");
             //}
         }
 
@@ -1245,11 +1322,15 @@ struct SynthQuickLogicPass : public ScriptPass {
                 }
                 if (notdpram) {
                     run("memory_libmap -lib " + lib_path + family + "/libmap_brams_sdp.txt", "(for qlf_k6n10f)");
-                    run("ql_sdpbram_merge", "(for qlf_k6n10f)");
+                    if (help_mode || !owner_table.empty())
+                        run("ql_fp_owner -record", "(if -owner_table)");
+                    run(with_owner_names("ql_sdpbram_merge"), "(for qlf_k6n10f)");
                     run("techmap -map " + lib_path + family + "/libmap_brams_map_sdp.v", "(for qlf_k6n10f)");
                 } else {
                     run("memory_libmap -lib " + lib_path + family + "/libmap_brams_tdp.txt", "(for qlf_k6n10f)");
-                    run("ql_tdpbram_merge", "(for qlf_k6n10f)");
+                    if (help_mode || !owner_table.empty())
+                        run("ql_fp_owner -record", "(if -owner_table)");
+                    run(with_owner_names("ql_tdpbram_merge"), "(for qlf_k6n10f)");
                     run("techmap -map " + lib_path + family + "/libmap_brams_map_tdp.v", "(for qlf_k6n10f)");
                 }
             }
@@ -1398,7 +1479,7 @@ struct SynthQuickLogicPass : public ScriptPass {
                             else {
                                 if (synplify) {
                                     std::string family_path = " " + lib_path + family;
-                                    run("flatten");
+                                    run_flatten();
                                     run("techmap -map" + family_path + "/synplify_map.v");
                                     run("techmap");
                                 }
@@ -1523,6 +1604,10 @@ struct SynthQuickLogicPass : public ScriptPass {
 
         if (check_label("check")) {
             if (!synplify) {
+                // Before autoname, which renames the private cells whose names still say
+                // where they came from.
+                if (help_mode || !owner_table.empty())
+                    run("ql_fp_owner -assign", "(if -owner_table)");
                 run("autoname");
                 run("hierarchy -check");
                 run("stat");
@@ -1599,19 +1684,29 @@ struct SynthQuickLogicPass : public ScriptPass {
         }
         if (check_label("blif", "(if -blif)")) {
             if (help_mode || !blif_file.empty()) {
-                // Only the relative-placement flow adds flags: -attr/-iattr keep
-                // the REL_* annotations, -blackbox writes a .model per primitive
-                // (the constraint generator derives VPR atom names from them).
+                // The relative-placement flow: -attr/-iattr keep the REL_*
+                // annotations, -blackbox writes a .model per primitive (the
+                // constraint generator derives VPR atom names from them).
+                // With -owner_table, -cname -iname makes VPR name every atom after its
+                // cell, so the owner table and VPR use the same names. Without it, VPR
+                // names each atom after its output net, as before the owner table.
                 bool rel_flow = !rel_ip_blif_files.empty();
-                const char *blif_flags = rel_flow ? "-param -attr -iattr -blackbox" : "-param";
+                const char *blif_flags = rel_flow         ? "-param -attr -iattr -blackbox"
+                                         : !owner_names() ? "-param"
+                                         : no_iname       ? "-param -cname"
+                                                          : "-param -cname -iname";
                 if (!help_mode && rel_flow) {
                     // Work on a scratch copy: the in-memory netlist is still
                     // needed for -edif and -verilog.
                     run("design -push-copy");
                     prepare_rel_blif_scratch();
+                    if (owner_names())
+                        run("setattr -unset ql_owner -unset ql_owner_rule");
                 }
+                if (help_mode || (!rel_flow && owner_names()))
+                    run("ql_fp_owner -guard", "(if -owner_table, unless -rel_ip_blif)");
                 run(stringf("write_blif %s %s", blif_flags, help_mode ? "<file-name>" : blif_file.c_str()),
-                    "(-attr -iattr -blackbox with -rel_ip_blif)");
+                    "(-cname -iname if -owner_table; -attr -iattr -blackbox instead with -rel_ip_blif)");
                 if (dspv4 && !help_mode && !blif_file.empty()) {
                     // ---------------------------------------------------------------
                     // DSP-V4 BLIF buffer cleanup (round-trip).
@@ -1654,6 +1749,10 @@ struct SynthQuickLogicPass : public ScriptPass {
                 }
                 if (!help_mode && rel_flow)
                     run("design -pop"); // discard the scratch copy
+                if (help_mode || !owner_table.empty())
+                    run(stringf("ql_fp_owner -write %s -blif %s -front_end %s", help_mode ? "<table>" : owner_table.c_str(),
+                                help_mode ? "<file-name>" : blif_file.c_str(), help_mode ? "<name>" : owner_front_end.c_str()),
+                        "(if -owner_table)");
             }
         }
 

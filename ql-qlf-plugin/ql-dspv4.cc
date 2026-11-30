@@ -80,6 +80,23 @@ static void dspv4_apply_mode(RTLIL::Cell *cell, const Dspv4Mode &m)
     cell->setPort(ID(CIN), m.alumode == 1 ? RTLIL::State::S1 : RTLIL::State::S0);
 }
 
+// A flattened cell keeps its instance path only in its private name
+// ($flatten\core.\u_mul0.$mul$...), which autoname later discards. Naming the DSP
+// inside that instance keeps it under core.u_mul0 for region constraints.
+static RTLIL::IdString dspv4_cell_name(RTLIL::Module *module, RTLIL::Cell *mul)
+{
+    static const std::string prefix = "$flatten";
+    const std::string &name = mul->name.str();
+    size_t leaf = name.find(".$");
+    if (name.compare(0, prefix.size(), prefix) != 0 || leaf == std::string::npos)
+        return NEW_ID;
+    std::string scope;
+    for (char c : name.substr(prefix.size(), leaf - prefix.size()))
+        if (c != '\\')
+            scope += c;
+    return module->uniquify("\\" + scope + ".QL_DSP4");
+}
+
 // Port widths on QL_DSP4. A is the 32-bit multiplier operand, B the 18-bit one.
 static const int DSPV4_A_WIDTH = 32;
 static const int DSPV4_B_WIDTH = 18;
@@ -339,6 +356,10 @@ struct QlDspV4Pass : public Pass {
         log("        Report each inferred cell. Use -debug as well for the\n");
         log("        shapes that were not fused and why.\n");
         log("\n");
+        log("    -owner_names\n");
+        log("        name each QL_DSP4 inside the RTL instance of its multiply and carry\n");
+        log("        the multiply's ql_owner (synth_quicklogic -owner_table).\n");
+        log("\n");
     }
 
     bool replace_existing_pass() const override { return true; }
@@ -350,6 +371,7 @@ struct QlDspV4Pass : public Pass {
     void clear_flags() override
     {
         verbose = false;
+        owner_names = false;
         left_soft = 0;
         absorbed_regs = 0;
         absorb_stall.clear();
@@ -373,6 +395,10 @@ struct QlDspV4Pass : public Pass {
         for (argidx = 1; argidx < a_Args.size(); argidx++) {
             if (a_Args[argidx] == "-verbose") {
                 verbose = true;
+                continue;
+            }
+            if (a_Args[argidx] == "-owner_names") {
+                owner_names = true;
                 continue;
             }
             break;
@@ -1374,8 +1400,10 @@ struct QlDspV4Pass : public Pass {
         }
 
         const Dspv4Mode &m = dspv4_mode(mode_name);
-        RTLIL::Cell *cell = module->addCell(NEW_ID, ID(QL_DSP4));
+        RTLIL::Cell *cell = module->addCell(owner_names ? dspv4_cell_name(module, st.mul) : NEW_ID, ID(QL_DSP4));
         dspv4_apply_mode(cell, m);
+        if (owner_names && st.mul->has_attribute(ID(ql_owner)))
+            cell->set_string_attribute(ID(ql_owner), st.mul->get_string_attribute(ID(ql_owner)));
 
         // C is the adder operand that is neither the product nor the
         // accumulator feedback. Where it comes from depends on the shape:
@@ -3082,6 +3110,7 @@ struct QlDspV4Pass : public Pass {
     std::vector<RTLIL::Cell *> pending_removal;
 
     bool verbose = false;
+    bool owner_names = false;
     int left_soft = 0;
     int absorbed_regs = 0;
 

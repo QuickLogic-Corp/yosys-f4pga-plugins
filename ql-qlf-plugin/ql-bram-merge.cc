@@ -22,8 +22,29 @@
 #include "kernel/rtlil.h"
 #include "kernel/sigtools.h"
 
+#include <set>
+
 USING_YOSYS_NAMESPACE
 PRIVATE_NAMESPACE_BEGIN
+
+// A merged BRAM holds two memories, so it keeps both RTL owners ql_fp_owner recorded
+// (newline-separated, sorted).
+static void merge_owners(RTLIL::Cell *merged, RTLIL::Cell *bram1, RTLIL::Cell *bram2)
+{
+    std::set<std::string> owners;
+    for (auto bram : {bram1, bram2})
+        if (bram->has_attribute(ID(ql_owner))) {
+            std::string text = bram->get_string_attribute(ID(ql_owner)) + "\n";
+            for (size_t start = 0, end; (end = text.find('\n', start)) != std::string::npos; start = end + 1)
+                owners.insert(text.substr(start, end - start));
+        }
+    if (owners.empty())
+        return;
+    std::string joined;
+    for (auto &owner : owners)
+        joined += (&owner == &*owners.begin() ? "" : "\n") + owner;
+    merged->set_string_attribute(ID(ql_owner), joined);
+}
 
 // ============================================================================
 
@@ -37,8 +58,10 @@ struct QlSDPBramMergeWorker {
 
     RTLIL::Module *module;
     dict<MergeableGroupKeyType, pool<RTLIL::Cell *>> mergeable_groups;
+    // Set with -owner_names (synth_quicklogic -owner_table): carry the owners and keep the memory's name.
+    bool owner_names;
 
-    QlSDPBramMergeWorker(RTLIL::Module *module) : module(module)
+    QlSDPBramMergeWorker(RTLIL::Module *module, bool owner_names) : module(module), owner_names(owner_names)
     {
         for (RTLIL::Cell *cell : module->selected_cells()) {
             if (cell->type != split_cell_type)
@@ -125,10 +148,24 @@ struct QlSDPBramMergeWorker {
         for (auto attr : bram2->attributes)
             if (!merged->has_attribute(attr.first))
                 merged->attributes.insert(attr);
+        if (!owner_names) {
+            // Remove the old cells
+            module->remove(bram1);
+            module->remove(bram2);
+            return;
+        }
+        merge_owners(merged, bram1, bram2);
+
+        // memory_libmap names each BRAM after its memory (core.u_mem.mem.0.0, or
+        // $flatten\core.\u_rom.$...0.0 for a private one); keep it, so synth_ql can still
+        // place the BRAM in the memory's RTL instance.
+        RTLIL::IdString name = bram1->name;
 
         // Remove the old cells
         module->remove(bram1);
         module->remove(bram2);
+
+        module->rename(merged, name);
     }
 
     void merge_bram_groups()
@@ -149,10 +186,14 @@ struct QlSDPBramMergePass : public Pass {
     {
         //   |---v---|---v---|---v---|---v---|---v---|---v---|---v---|---v---|---v---|---v---|
         log("\n");
-        log("    ql_sdpbram_merge [selection]\n");
+        log("    ql_sdpbram_merge [options] [selection]\n");
         log("\n");
         log("    This pass identifies k6n10f 18K BRAM cells and packs pairs of them together\n");
         log("    into a TDP36K cell operating in split mode\n");
+        log("\n");
+        log("    -owner_names\n");
+        log("        keep the first memory's cell name on the merged cell and carry both\n");
+        log("        ql_owner attributes (synth_quicklogic -owner_table).\n");
         log("\n");
     }
 
@@ -162,11 +203,19 @@ struct QlSDPBramMergePass : public Pass {
     {
         log_header(design, "Executing QL_SDPBRAM_MERGE pass.\n");
 
-        size_t argidx = 1;
+        bool owner_names = false;
+        size_t argidx;
+        for (argidx = 1; argidx < args.size(); argidx++) {
+            if (args[argidx] == "-owner_names") {
+                owner_names = true;
+                continue;
+            }
+            break;
+        }
         extra_args(args, argidx, design);
 
         for (RTLIL::Module *module : design->selected_modules()) {
-            QlSDPBramMergeWorker worker(module);
+            QlSDPBramMergeWorker worker(module, owner_names);
             worker.merge_bram_groups();
         }
     }
@@ -183,8 +232,10 @@ struct QlTDPBramMergeWorker {
 
     RTLIL::Module *module;
     dict<MergeableGroupKeyType, pool<RTLIL::Cell *>> mergeable_groups;
+    // Set with -owner_names (synth_quicklogic -owner_table): carry the owners and keep the memory's name.
+    bool owner_names;
 
-    QlTDPBramMergeWorker(RTLIL::Module *module) : module(module)
+    QlTDPBramMergeWorker(RTLIL::Module *module, bool owner_names) : module(module), owner_names(owner_names)
     {
         for (RTLIL::Cell *cell : module->selected_cells()) {
             if (cell->type != split_cell_type)
@@ -277,10 +328,24 @@ struct QlTDPBramMergeWorker {
         for (auto attr : bram2->attributes)
             if (!merged->has_attribute(attr.first))
                 merged->attributes.insert(attr);
+        if (!owner_names) {
+            // Remove the old cells
+            module->remove(bram1);
+            module->remove(bram2);
+            return;
+        }
+        merge_owners(merged, bram1, bram2);
+
+        // memory_libmap names each BRAM after its memory (core.u_mem.mem.0.0, or
+        // $flatten\core.\u_rom.$...0.0 for a private one); keep it, so synth_ql can still
+        // place the BRAM in the memory's RTL instance.
+        RTLIL::IdString name = bram1->name;
 
         // Remove the old cells
         module->remove(bram1);
         module->remove(bram2);
+
+        module->rename(merged, name);
     }
 
     void merge_bram_groups()
@@ -301,10 +366,14 @@ struct QlTDPBramMergePass : public Pass {
     {
         //   |---v---|---v---|---v---|---v---|---v---|---v---|---v---|---v---|---v---|---v---|
         log("\n");
-        log("    ql_tdpbram_merge [selection]\n");
+        log("    ql_tdpbram_merge [options] [selection]\n");
         log("\n");
         log("    This pass identifies k6n10f 18K BRAM cells and packs pairs of them together\n");
         log("    into a TDP36K cell operating in split mode\n");
+        log("\n");
+        log("    -owner_names\n");
+        log("        keep the first memory's cell name on the merged cell and carry both\n");
+        log("        ql_owner attributes (synth_quicklogic -owner_table).\n");
         log("\n");
     }
 
@@ -314,11 +383,19 @@ struct QlTDPBramMergePass : public Pass {
     {
         log_header(design, "Executing QL_TDPBRAM_MERGE pass.\n");
 
-        size_t argidx = 1;
+        bool owner_names = false;
+        size_t argidx;
+        for (argidx = 1; argidx < args.size(); argidx++) {
+            if (args[argidx] == "-owner_names") {
+                owner_names = true;
+                continue;
+            }
+            break;
+        }
         extra_args(args, argidx, design);
 
         for (RTLIL::Module *module : design->selected_modules()) {
-            QlTDPBramMergeWorker worker(module);
+            QlTDPBramMergeWorker worker(module, owner_names);
             worker.merge_bram_groups();
         }
     }
