@@ -15,7 +15,7 @@ design -save before_blif
 $PASS_NAME -family qlf_k6n10f -top top -blif fp_owner.blif -owner_table fp_owner.json -run blif:
 
 # -write removes the owner attributes, so later outputs (write_ql_edif -attrprop) do not carry them.
-select -assert-none a:ql_owner a:ql_owner_rule A:ql_fp_tree A:ql_fp_names A:ql_fp_bits
+select -assert-none a:ql_owner a:ql_owner_rule A:ql_fp_tree A:ql_fp_records
 
 proc file_text {path} {
     set fh [open $path r]

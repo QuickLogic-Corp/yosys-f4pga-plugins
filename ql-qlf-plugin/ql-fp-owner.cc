@@ -43,8 +43,7 @@ typedef std::vector<Owner> Owners;
 static const char *const kOwnerAttr = "\\ql_owner";
 static const char *const kRuleAttr = "\\ql_owner_rule";
 static const char *const kTreeAttr = "\\ql_fp_tree";
-static const char *const kNamesAttr = "\\ql_fp_names";
-static const char *const kBitsAttr = "\\ql_fp_bits";
+static const char *const kRecordsAttr = "\\ql_fp_records";
 
 static std::vector<std::string> split(const std::string &text, char sep)
 {
@@ -245,89 +244,83 @@ static std::string json_path(const Owner &owner)
     return out + "]";
 }
 
-// "name\toffset" -> owner of the bit's driver, and cell name -> owner, kept on the module so
-// they survive the passes between -record and -assign.
+// The owner of each driven bit, by (wire name, offset), and of each cell name, kept between
+// -record and -write. Kept in plugin memory, each path once: as text on the module they ran to
+// gigabytes and every pass that copies the design copied them. The module holds only a stamp,
+// so a call can tell the records are its own.
 struct Records {
-    dict<std::string, Owner> bits;
-    dict<std::string, Owner> names;
+    std::vector<Owner> paths;
+    dict<std::string, int> path_ids;
+    // Wires by our own number, not by IdString: holding an IdString does not keep its name
+    // alive, so after id_gc a new wire can take the index of a removed one.
+    dict<std::string, int> wire_ids;
+    dict<std::pair<int, int>, int> bits;
+    dict<std::string, int> names;
+    std::string stamp;
 
-    // The attributes run to megabytes and each call used to parse them again. The last
-    // records stay parsed here, under the exact text they came from, so a call whose text is
-    // unchanged takes them instead.
-    struct Parsed {
-        std::string bits_text, names_text;
-        dict<std::string, Owner> bits, names;
-        bool valid = false;
-    };
-    static Parsed cache;
-
-    std::string bits_text, names_text;
-
-    static void load(const std::string &text, dict<std::string, Owner> &out)
+    int intern(const Owner &owner)
     {
-        for (auto &line : split(text, '\n')) {
-            size_t tab = line.rfind('\t');
-            if (tab != std::string::npos)
-                out[line.substr(0, tab)] = decode_owner(line.substr(tab + 1));
+        auto it = path_ids.insert(std::make_pair(encode_owner(owner), GetSize(paths)));
+        if (it.second)
+            paths.push_back(owner);
+        return it.first->second;
+    }
+
+    void add_bit(const RTLIL::SigBit &bit, int owner_id)
+    {
+        auto wire = wire_ids.insert(std::make_pair(bit.wire->name.str(), GetSize(wire_ids)));
+        bits.insert(std::make_pair(std::make_pair(wire.first->second, bit.offset), owner_id));
+    }
+
+    int find_bit(const RTLIL::SigBit &bit) const
+    {
+        auto wire = wire_ids.find(bit.wire->name.str());
+        if (wire == wire_ids.end())
+            return -1;
+        auto it = bits.find(std::make_pair(wire->second, bit.offset));
+        return it == bits.end() ? -1 : it->second;
+    }
+
+    static Records &of(RTLIL::Module *module)
+    {
+        static Records store;
+        static int generation = 0;
+        const std::string stamp = module->get_string_attribute(kRecordsAttr);
+        if (stamp.empty()) {
+            store = Records();
+            store.stamp = stringf("%d", ++generation);
+        } else if (stamp != store.stamp) {
+            log_error("ql_fp_owner: %s holds owner records this run does not have; run synth_quicklogic -owner_table again\n", log_id(module->name));
         }
+        return store;
     }
 
-    static std::string store(RTLIL::Module *module, const char *attr, const dict<std::string, Owner> &in)
-    {
-        std::string text;
-        for (auto &it : in)
-            text += it.first + "\t" + encode_owner(it.second) + "\n";
-        module->set_string_attribute(attr, text);
-        return text;
-    }
+    void save(RTLIL::Module *module) { module->set_string_attribute(kRecordsAttr, stamp); }
 
-    explicit Records(RTLIL::Module *module) : bits_text(module->get_string_attribute(kBitsAttr)), names_text(module->get_string_attribute(kNamesAttr))
+    static void clear(RTLIL::Module *module)
     {
-        if (cache.valid && cache.bits_text == bits_text && cache.names_text == names_text) {
-            bits = std::move(cache.bits);
-            names = std::move(cache.names);
-        } else {
-            load(bits_text, bits);
-            load(names_text, names);
-        }
-        cache = Parsed();
-    }
-
-    void save(RTLIL::Module *module)
-    {
-        bits_text = store(module, kBitsAttr, bits);
-        names_text = store(module, kNamesAttr, names);
-    }
-
-    // Hand the records back with the text they now match: the loaded one, or the saved one.
-    // Only record() changes them, and it saves before it returns.
-    ~Records()
-    {
-        cache.bits_text = std::move(bits_text);
-        cache.names_text = std::move(names_text);
-        cache.bits = std::move(bits);
-        cache.names = std::move(names);
-        cache.valid = true;
+        module->attributes.erase(kRecordsAttr);
+        of(module);
     }
 };
-
-Records::Parsed Records::cache;
-
-static std::string bit_key(const RTLIL::SigBit &bit) { return stringf("%s\t%d", bit.wire->name.c_str(), bit.offset); }
 
 struct OwnerWorker {
     RTLIL::Module *module;
     SigMap sigmap;
-    Records records;
+    Records &records;
     dict<RTLIL::SigBit, RTLIL::Cell *> driver;
     dict<RTLIL::SigBit, pool<RTLIL::Cell *>> readers;
     dict<RTLIL::SigBit, std::vector<RTLIL::SigBit>> aliases;
+    dict<RTLIL::Cell *, Owners> owners_cache;
 
-    explicit OwnerWorker(RTLIL::Module *module) : module(module), sigmap(module), records(module)
+    // -record needs only the aliases; -assign and -write also walk the netlist.
+    OwnerWorker(RTLIL::Module *module, bool with_graph) : module(module), sigmap(module), records(Records::of(module))
     {
         for (auto wire : module->wires())
             for (auto bit : RTLIL::SigSpec(wire))
                 aliases[sigmap(bit)].push_back(bit);
+        if (!with_graph)
+            return;
         for (auto cell : module->cells())
             for (auto &conn : cell->connections())
                 for (auto bit : sigmap(conn.second)) {
@@ -338,6 +331,14 @@ struct OwnerWorker {
                     else
                         readers[bit].insert(cell);
                 }
+    }
+
+    const Owners &cached_owners(RTLIL::Cell *cell)
+    {
+        auto it = owners_cache.find(cell);
+        if (it == owners_cache.end())
+            it = owners_cache.insert(std::make_pair(cell, owners_of(cell))).first;
+        return it->second;
     }
 
     static bool has_owner(RTLIL::Cell *cell) { return cell->has_attribute(kOwnerAttr); }
@@ -367,7 +368,7 @@ struct OwnerWorker {
         for (size_t dot = name.rfind('.'); dot != std::string::npos && dot > 0; dot = name.rfind('.', dot - 1)) {
             auto it = records.names.find(name.substr(0, dot));
             if (it != records.names.end()) {
-                owner = it->second;
+                owner = records.paths[it->second];
                 return true;
             }
         }
@@ -379,10 +380,13 @@ struct OwnerWorker {
             for (auto bit : sigmap(conn.second)) {
                 if (bit.wire == nullptr)
                     continue;
-                for (auto &alias : aliases[bit]) {
-                    auto it = records.bits.find(bit_key(alias));
-                    if (it != records.bits.end()) {
-                        owner = it->second;
+                auto found = aliases.find(bit);
+                if (found == aliases.end())
+                    continue;
+                for (auto &alias : found->second) {
+                    const int id = records.find_bit(alias);
+                    if (id >= 0) {
+                        owner = records.paths[id];
                         return true;
                     }
                 }
@@ -409,18 +413,22 @@ struct OwnerWorker {
                         if (bit.wire == nullptr)
                             continue;
                         if (fanout) {
-                            for (auto reader : readers[bit])
-                                if (seen.insert(reader).second)
-                                    next.push_back(reader);
-                        } else if (driver.count(bit) && seen.insert(driver.at(bit)).second) {
-                            next.push_back(driver.at(bit));
+                            auto it = readers.find(bit);
+                            if (it != readers.end())
+                                for (auto reader : it->second)
+                                    if (seen.insert(reader).second)
+                                        next.push_back(reader);
+                        } else {
+                            auto it = driver.find(bit);
+                            if (it != driver.end() && seen.insert(it->second).second)
+                                next.push_back(it->second);
                         }
                     }
                 }
             Owners found;
             for (auto cell : next)
                 if (decided.count(cell))
-                    for (auto &o : owners_of(cell))
+                    for (auto &o : cached_owners(cell))
                         found.push_back(o);
             if (!found.empty()) {
                 owner = common_ancestor(found);
@@ -484,17 +492,18 @@ struct OwnerWorker {
             Owners owners = owners_of(cell);
             if (owners.size() != 1)
                 continue;
-            if (!records.names.count(cell->name.str()))
-                records.names[cell->name.str()] = owners.front();
+            const int id = records.intern(owners.front());
+            records.names.insert(std::make_pair(cell->name.str(), id));
             for (auto &conn : cell->connections()) {
                 if (!cell->output(conn.first))
                     continue;
                 for (auto bit : sigmap(conn.second)) {
                     if (bit.wire == nullptr)
                         continue;
-                    for (auto &alias : aliases[bit])
-                        if (!records.bits.count(bit_key(alias)))
-                            records.bits[bit_key(alias)] = owners.front();
+                    auto found = aliases.find(bit);
+                    if (found != aliases.end())
+                        for (auto &alias : found->second)
+                            records.add_bit(alias, id);
                 }
             }
         }
@@ -726,7 +735,7 @@ static void write_table(RTLIL::Module *module, const std::string &table_file, co
         log_error("ql_fp_owner: cannot read %s\n", blif_file.c_str());
     std::string blif((std::istreambuf_iterator<char>(blif_in)), std::istreambuf_iterator<char>());
 
-    OwnerWorker worker(module);
+    OwnerWorker worker(module, true);
     dict<std::string, int> late;
     worker.assign(late);
     for (auto &it : late)
@@ -941,10 +950,10 @@ struct QlFpOwnerPass : public Pass {
         if (mode == "-tree") {
             record_tree(design, top);
         } else if (mode == "-record") {
-            OwnerWorker(top).record();
+            OwnerWorker(top, false).record();
         } else if (mode == "-assign") {
             dict<std::string, int> counts;
-            OwnerWorker(top).assign(counts);
+            OwnerWorker(top, true).assign(counts);
             for (auto &it : counts)
                 log("%s: %d cell(s)\n", it.first.c_str(), it.second);
         } else if (mode == "-guard") {
@@ -956,9 +965,8 @@ struct QlFpOwnerPass : public Pass {
                 cell->attributes.erase(kOwnerAttr);
                 cell->attributes.erase(kRuleAttr);
             }
-            for (auto attr : {kTreeAttr, kNamesAttr, kBitsAttr})
-                top->attributes.erase(attr);
-            Records::cache = Records::Parsed();
+            top->attributes.erase(kTreeAttr);
+            Records::clear(top);
         }
     }
 } QlFpOwnerPass;
