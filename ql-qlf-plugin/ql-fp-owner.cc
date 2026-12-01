@@ -951,6 +951,10 @@ struct QlFpOwnerPass : public Pass {
         log("        Cells created since -assign get an owner first. Then removes the\n");
         log("        attributes the other modes added.\n");
         log("\n");
+        log("The records live in this yosys process, not in the design. So a later mode stops\n");
+        log("with an error on a design read back with read_rtlil in another process, or on a\n");
+        log("copy from design -save or -push taken before a second -owner_table run.\n");
+        log("\n");
     }
 
     void execute(std::vector<std::string> args, RTLIL::Design *design) override
