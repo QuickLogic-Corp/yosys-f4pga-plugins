@@ -1,5 +1,6 @@
 #include "kernel/sigtools.h"
 #include "kernel/yosys.h"
+#include "ql-chain-max.h"
 
 USING_YOSYS_NAMESPACE
 PRIVATE_NAMESPACE_BEGIN
@@ -334,6 +335,260 @@ static bool dspv4_flop_attrs_block(RTLIL::Cell *ff)
     return false;
 }
 
+// The modes whose C operand may become a PCIN link, each with the mode the
+// cell takes once it reads PCIN instead.
+static const std::map<std::string, std::string> CASCADE_WORD = {
+  {"MULT_ADD_C", "MULT_ADD"},
+  {"PREADD_A_MULT_B_C", "PREADD_A_MULT_B_CASC"},
+};
+
+// Modes whose C operand reads another DSP's P shifted right by 17 bits (the
+// PCIN>>17 path), each with the mode the cell takes once the link is wired.
+static const std::map<std::string, std::string> PCIN17_WORD = {
+  {"MULT_ADD_C", "MULT_ADD_PCIN17"},
+};
+
+static const char *const CASCADE_READ_UNSIGNED = "link is read unsigned, and PCIN sign-extends";
+static const char *const CASCADE_PCIN17_READ_UNSIGNED = "link is read unsigned, and PCIN>>17 sign-extends";
+static const char *const CASCADE_PCIN17_READ_OTHER = "link is read with bits above it that are not a sign extension";
+static const char *const CASCADE_REGISTERED = "consumer registered the link (CREG), and PCIN has no register";
+static const char *const CASCADE_TOO_NARROW = "RTL sum is too narrow for the source's P range";
+static const char *const CASCADE_NO_FORMULA = "source mode has no P range formula; the full port is assumed";
+static const char *const CASCADE_LOOP = "links form a loop";
+static const char *const CASCADE_SHORTER = "source already feeds a chain at least as long";
+static const char *const CASCADE_TOO_LONG = "chain would exceed the device limit";
+static const char *const ADDEND_OTHER_READER = "addend adder has another reader";
+static const char *const ADDEND_READ_UNSIGNED = "link is read unsigned in addend grouping";
+static const char *const ADDEND_RESULT_TOO_WIDE = "addend result is wider than the P port";
+static const char *const ADDEND_WIRE_TOO_NARROW = "addend sum wire is too narrow";
+static const char *const ADDEND_KEPT = "addend sum wire is marked keep";
+static const char *const ADDEND_SUM_REGISTERED = "consumer registered the sum (PREG), and C is added before the register";
+
+// A per-stage addend k beside a link: the one mode that can take one, and the
+// mode that reads PCIN and C together.
+static const char *const ADDEND_CONSUMER_MODE = "MULT_ADD_C";
+static const char *const ADDEND_LINK_MODE = "MULT_ADD_C_CASC";
+
+// The two numbers a mode multiplies. The pre-adder sums D with port A or B.
+enum class ProductOperands { A_TIMES_B, PREADD_A_TIMES_B, PREADD_B_TIMES_A, PREADD_A_TIMES_A, PREADD_B_TIMES_B };
+
+struct PRangeRow {
+    ProductOperands operands;
+    bool adds_c;
+};
+
+// What bounds the P of a cell in each mode with a numeric P range: its own
+// product, plus its C operand when the mode adds one.
+static const std::map<std::string, PRangeRow> P_RANGE_ROWS = {
+  {"MULT", {ProductOperands::A_TIMES_B, false}},
+  {"MULT_ADD_C", {ProductOperands::A_TIMES_B, true}},
+  {"MULT_SUB_C", {ProductOperands::A_TIMES_B, true}},
+  {"MULT_RSUB_C", {ProductOperands::A_TIMES_B, true}},
+  {"PREADD_A_MULT_B", {ProductOperands::PREADD_A_TIMES_B, false}},
+  {"PREADD_A_SUB_B", {ProductOperands::PREADD_A_TIMES_B, false}},
+  {"PREADD_A_MULT_B_C", {ProductOperands::PREADD_A_TIMES_B, true}},
+  {"PREADD_A_SUB_B_C", {ProductOperands::PREADD_A_TIMES_B, true}},
+  {"PREADD_B_MULT_A", {ProductOperands::PREADD_B_TIMES_A, false}},
+  {"PREADD_B_SUB_A", {ProductOperands::PREADD_B_TIMES_A, false}},
+  {"PREADD_B_MULT_A_C", {ProductOperands::PREADD_B_TIMES_A, true}},
+  {"PREADD_B_SUB_A_C", {ProductOperands::PREADD_B_TIMES_A, true}},
+  {"XPATH_A", {ProductOperands::PREADD_A_TIMES_A, false}},
+  {"XPATH_B", {ProductOperands::PREADD_B_TIMES_B, false}},
+};
+
+// Modes that add P back into their own sum. Only the 50-bit port bounds them.
+static const std::set<std::string> ACCUMULATOR_MODES = {
+  "MULT_ACC",      "MULT_ACC_C",      "MULT_ACC_SUB",      "MULT_ACC_RSUB",       "PREADD_A_MACC",     "PREADD_A_MACC_C",
+  "PREADD_B_MACC", "PREADD_B_MACC_C", "PREADD_A_SUB_MACC", "PREADD_A_SUB_MACC_C", "PREADD_B_SUB_MACC", "PREADD_B_SUB_MACC_C",
+};
+
+// The range of the w1 + w2 bit wire that holds a signed w1 x w2 product: the
+// most negative value it can hold, as a magnitude.
+static uint64_t product_bound(int w1, int w2) { return uint64_t(1) << (w1 + w2 - 1); }
+
+// The fewest bits whose signed range reaches `bound`, at most the P port: a
+// 50-bit read is always exact, since PCIN and the fabric wire wrap alike.
+// `bound` is never 0 here.
+static int bits_for(uint64_t bound)
+{
+    int bits = 64 - __builtin_clzll(bound); // 2^n -> n + 1
+    if (bound & (bound - 1))                // not a power of two: one bit more
+        bits++;
+    return std::min(bits, DSPV4_P_WIDTH);
+}
+
+// The pre-adder's result width, read from the cell: one bit more than the
+// wider of D and the port the pre-adder adds to it.
+static int preadd_width(SigMap &sigmap, RTLIL::Cell *cell, RTLIL::IdString port)
+{
+    return std::max(signed_width(sigmap(cell->getPort(ID(D)))), signed_width(sigmap(cell->getPort(port)))) + 1;
+}
+
+static uint64_t cell_product_bound(SigMap &sigmap, RTLIL::Cell *cell, ProductOperands operands)
+{
+    auto width = [&](RTLIL::IdString port) { return signed_width(sigmap(cell->getPort(port))); };
+    switch (operands) {
+    case ProductOperands::A_TIMES_B:
+        return product_bound(width(ID::A), width(ID::B));
+    case ProductOperands::PREADD_A_TIMES_B:
+        return product_bound(preadd_width(sigmap, cell, ID::A), width(ID::B));
+    case ProductOperands::PREADD_B_TIMES_A:
+        return product_bound(preadd_width(sigmap, cell, ID::B), width(ID::A));
+    case ProductOperands::PREADD_A_TIMES_A:
+        return product_bound(preadd_width(sigmap, cell, ID::A), width(ID::A));
+    case ProductOperands::PREADD_B_TIMES_B:
+        return product_bound(preadd_width(sigmap, cell, ID::B), width(ID::B));
+    }
+    log_abort();
+}
+
+// One DSP's result feeding the next DSP's adder.
+struct CascadeLink {
+    RTLIL::Cell *source;
+    RTLIL::Cell *consumer;
+    // Width of the RTL wire that carries the source's result to the consumer.
+    int sum_bits;
+    // The mode the consumer had when the link was found.
+    std::string consumer_mode;
+    // Width of a per-stage addend on the link; 0 means none.
+    int addend_bits = 0;
+    // 0: no addend. 1: (a*b + prev) + k, a fabric $add reads the consumer's P.
+    // 2: a*b + (prev + k), a fabric $add drives the consumer's C.
+    int grouping = 0;
+    // That $add, which the rewrite removes.
+    RTLIL::Cell *addend_adder = nullptr;
+    // Width of the RTL wire the rewrite removes: a*b + prev in grouping 1,
+    // prev + k in grouping 2.
+    int removed_bits = 0;
+};
+
+// Source P shifted right by 17 feeding a consumer's C: the PCIN>>17 path.
+struct Pcin17Link {
+    RTLIL::Cell *source;
+    RTLIL::Cell *consumer;
+    std::string consumer_mode;
+};
+
+// One thing that reads a cell's output: a cell's port, or a module output
+// (cell is nullptr, port is the output wire's name).
+struct Reader {
+    RTLIL::Cell *cell;
+    RTLIL::IdString port;
+};
+
+// Who reads each bit and which bits are marked keep, as of when it was built.
+// Build a new one after anything that changes a cell's ports.
+struct ModuleNets {
+    struct Entry {
+        int order; // the reader's place in the module's cell, then output order
+        Reader reader;
+    };
+    dict<SigBit, std::vector<Entry>> readers_at;
+    pool<SigBit> kept_bits;
+
+    ModuleNets(RTLIL::Module *module, SigMap &sigmap)
+    {
+        int order = 0;
+        for (auto cell : module->cells())
+            for (auto &conn : cell->connections()) {
+                note_reader(sigmap(conn.second), {cell, conn.first}, order);
+                order++;
+            }
+        for (auto wire : module->wires()) {
+            if (wire->port_output) {
+                note_reader(sigmap(wire), {nullptr, wire->name}, order);
+                order++;
+            }
+            if (wire->get_bool_attribute(ID::keep))
+                for (auto bit : sigmap(wire))
+                    if (bit.wire != nullptr)
+                        kept_bits.insert(bit);
+        }
+    }
+
+    // True when a wire marked keep holds a bit of the net.
+    bool net_is_kept(SigMap &sigmap, const SigSpec &net) const
+    {
+        for (auto bit : sigmap(net))
+            if (bit.wire != nullptr && kept_bits.count(bit))
+                return true;
+        return false;
+    }
+
+    // True when a wire marked keep holds a bit of the source's P: that wire
+    // must keep the sum before the register.
+    bool p_is_kept(SigMap &sigmap, RTLIL::Cell *source) const { return net_is_kept(sigmap, source->getPort(ID(P))); }
+
+    // Everything that reads a cell's output port: each cell port that holds one
+    // of its bits, and each module output that does. The port itself is not.
+    std::vector<Reader> readers_of(SigMap &sigmap, RTLIL::Cell *driver, RTLIL::IdString output) const
+    {
+        std::vector<const Entry *> found;
+        for (auto bit : sigmap(driver->getPort(output))) {
+            auto at_bit = readers_at.find(bit);
+            if (bit.wire == nullptr || at_bit == readers_at.end())
+                continue;
+            for (auto &entry : at_bit->second)
+                if (!(entry.reader.cell == driver && entry.reader.port == output))
+                    found.push_back(&entry);
+        }
+        std::sort(found.begin(), found.end(), [](const Entry *x, const Entry *y) { return x->order < y->order; });
+        std::vector<Reader> readers;
+        int last_order = -1;
+        for (auto entry : found)
+            if (entry->order != last_order) {
+                readers.push_back(entry->reader);
+                last_order = entry->order;
+            }
+        return readers;
+    }
+
+  private:
+    void note_reader(const SigSpec &bits, Reader reader, int order)
+    {
+        for (auto bit : bits)
+            if (bit.wire != nullptr)
+                readers_at[bit].push_back({order, reader});
+    }
+};
+
+// How `read` holds `wire`: `bits` low bits are `wire`'s, bit 0 on bit 0, and
+// above them come copies of the top one, constant zeros, or something else.
+enum class Extension { SIGN, ZERO, OTHER };
+struct AlignedRead {
+    int bits;
+    Extension extension;
+};
+
+static AlignedRead aligned_read(const SigSpec &read, const SigSpec &wire)
+{
+    int aligned = 0;
+    while (aligned < GetSize(read) && aligned < GetSize(wire) && read[aligned] == wire[aligned])
+        aligned++;
+    if (aligned == 0)
+        return {0, Extension::OTHER};
+    bool sign_extended = true, zero_extended = true;
+    for (int i = aligned; i < GetSize(read); i++) {
+        sign_extended = sign_extended && read[i] == read[aligned - 1];
+        zero_extended = zero_extended && read[i] == State::S0;
+    }
+    if (sign_extended)
+        return {aligned, Extension::SIGN};
+    return {aligned, zero_extended ? Extension::ZERO : Extension::OTHER};
+}
+
+// True if `c` reads `p` shifted right by 17 bits, sign-extended above.
+// c[n] == p[n+17] for all n that have a corresponding p[n+17], and
+// the bits of c above that range are all copies of the top aligned bit.
+static bool is_pcin17_read(const SigSpec &c, const SigSpec &p)
+{
+    if (GetSize(p) <= 17)
+        return false;
+    SigSpec shifted = p.extract(17, GetSize(p) - 17);
+    AlignedRead r = aligned_read(c, shifted);
+    return r.bits > 0 && r.extension == Extension::SIGN;
+}
+
 struct QlDspV4Pass : public Pass {
 
     QlDspV4Pass() : Pass("ql_dspv4", "Infer QL_DSP4 cells from generic RTL") {}
@@ -356,6 +611,15 @@ struct QlDspV4Pass : public Pass {
         log("        Report each inferred cell. Use -debug as well for the\n");
         log("        shapes that were not fused and why.\n");
         log("\n");
+        log("    -chain_max <number>\n");
+        log("        The most DSPs one PCIN chain may hold, counting the cells\n");
+        log("        joined by PCIN>>17 links too. 0 and 1 make no plain PCIN\n");
+        log("        link, and 0 is the default. PCIN>>17 links are still made\n");
+        log("        then, at most two DSPs per chain; -no_pcin17 turns them off.\n");
+        log("\n");
+        log("    -no_pcin17\n");
+        log("        Do not make PCIN>>17 links for wide multiply pieces.\n");
+        log("        On by default.\n");
         log("    -owner_names\n");
         log("        name each QL_DSP4 inside the RTL instance of its multiply and carry\n");
         log("        the multiply's ql_owner (synth_quicklogic -owner_table).\n");
@@ -371,6 +635,8 @@ struct QlDspV4Pass : public Pass {
     void clear_flags() override
     {
         verbose = false;
+        // The option must be given on every call.
+        chain_max = 0;
         owner_names = false;
         left_soft = 0;
         absorbed_regs = 0;
@@ -379,12 +645,26 @@ struct QlDspV4Pass : public Pass {
         stall_counted.clear();
         output_reg_stall.clear();
         mode_count.clear();
+        emitted_this_run.clear();
+        result_bits_of.clear();
+        mode_name_of.clear();
+        finder_refused.clear();
+        cascade_stall.clear();
+        grouping_declined.clear();
+        registers_moved = 0;
+        register_not_moved.clear();
+        links_made = 0;
+        chains_made = 0;
+        longest_chain = 0;
         absorb_end_none = 0;
         absorb_end_exhausted = 0;
         shared_replicated = 0;
         shared_dropped = 0;
         acc_merged = 0;
         coef_refolded = 0;
+        pcin17 = true;
+        pcin17_links_made = 0;
+        pcout_in_use.clear();
     }
 
     void execute(std::vector<std::string> a_Args, RTLIL::Design *a_Design) override
@@ -395,6 +675,14 @@ struct QlDspV4Pass : public Pass {
         for (argidx = 1; argidx < a_Args.size(); argidx++) {
             if (a_Args[argidx] == "-verbose") {
                 verbose = true;
+                continue;
+            }
+            if (a_Args[argidx] == "-chain_max" && argidx + 1 < a_Args.size()) {
+                chain_max = parse_chain_max(a_Args[++argidx]);
+                continue;
+            }
+            if (a_Args[argidx] == "-no_pcin17") {
+                pcin17 = false;
                 continue;
             }
             if (a_Args[argidx] == "-owner_names") {
@@ -408,6 +696,9 @@ struct QlDspV4Pass : public Pass {
         // T2.3 matches; T2.4 classifies and emits.
         int total = 0;
         for (auto module : a_Design->selected_modules()) {
+            // The order the matcher visits cells decides which multiply takes a
+            // register. Yosys 0.70 no longer sorts cells by name, so sort here.
+            module->sort();
             // Duplicate accumulator loops go first. Two accumulators over one
             // product give it two readers and the fan-out guards then refuse
             // both, so the shape has to be gone before anything is matched --
@@ -492,6 +783,33 @@ struct QlDspV4Pass : public Pass {
             }
             shared_claimed.clear();
 
+            // Only now: every flop a cell absorbed is out of the netlist.
+            dict<RTLIL::Cell *, int> plain_chain_cells;
+            if (chain_max >= 2) {
+                SigMap sigmap(module);
+                std::vector<CascadeLink> links = find_links(module, sigmap);
+                move_link_registers(module, sigmap, links);
+                sigmap.set(module); // a removed fabric copy left a connect() behind
+                drop_registered_links(links);
+                drop_narrow_links(sigmap, links);
+                break_loops(sigmap, links);
+                one_consumer_per_source(links);
+                limit_chain_length(links);
+                plain_chain_cells = chain_cells_by_head(links);
+                links_made += GetSize(links);
+                chains_made += GetSize(heads_of(links));
+                longest_chain = std::max(longest_chain, longest_chain_in(links));
+                for (const CascadeLink &link : links)
+                    make_link(module, sigmap, link);
+            }
+            if (pcin17 && !emitted_this_run.empty()) {
+                SigMap sigmap(module);
+                std::vector<Pcin17Link> links = find_pcin17_links(module, sigmap, plain_chain_cells);
+                pcin17_links_made += GetSize(links);
+                for (const Pcin17Link &link : links)
+                    make_pcin17_link(module, link);
+            }
+
             // IN-7 for the P bank: name every result register that ended up in
             // fabric. Counted from the survivors for the same reason as the
             // multiplies below, and because one DSP's refused result register
@@ -552,6 +870,12 @@ struct QlDspV4Pass : public Pass {
                 modes += stringf("%s%s x%d", modes.empty() ? "" : ", ", it.second.c_str(), it.first);
             log("ql_dspv4: modes inferred: %s\n", modes.c_str());
         }
+        // A call that made no cell has nothing to report: the flow calls the pass
+        // twice, and an empty second line would hide the first.
+        if (chain_max >= 2 && !emitted_this_run.empty())
+            log_cascade_report();
+        if (pcin17 && pcin17_links_made > 0)
+            log("ql_dspv4: cascade: %d PCIN>>17 link(s)\n", pcin17_links_made);
         if (!absorb_stall.empty()) {
             // Ranked, because the top line is the one worth acting on.
             std::vector<std::pair<int, std::string>> ranked;
@@ -599,6 +923,41 @@ struct QlDspV4Pass : public Pass {
                 absorb_end_none, absorb_end_exhausted);
     }
 
+    // The chain report: the links made, the registers step 0 moved or kept, and
+    // every refused link, the finder's among them, by reason.
+    void log_cascade_report()
+    {
+        for (auto &it : finder_refused)
+            cascade_stall[it.second]++;
+        log("ql_dspv4: cascade: %d PCIN link(s) in %d chain(s), longest plain chain %d (limit %d)\n", links_made, chains_made, longest_chain,
+            chain_max);
+        if (registers_moved > 0)
+            log("ql_dspv4: cascade: %d link register(s) moved to the source's PREG\n", registers_moved);
+        if (!register_not_moved.empty()) {
+            log("ql_dspv4: link registers not moved:\n");
+            log_ranked(register_not_moved);
+        }
+        if (!cascade_stall.empty()) {
+            log("ql_dspv4: cascade links refused:\n");
+            log_ranked(cascade_stall);
+        }
+        if (verbose && !grouping_declined.empty()) {
+            log("ql_dspv4: addend groupings declined:\n");
+            log_ranked(grouping_declined);
+        }
+    }
+
+    // Larger count first; of equal counts, the reason that sorts later first.
+    static void log_ranked(const dict<std::string, int> &reasons)
+    {
+        std::vector<std::pair<int, std::string>> ranked;
+        for (auto &it : reasons)
+            ranked.push_back({it.second, it.first});
+        std::sort(ranked.rbegin(), ranked.rend());
+        for (auto &r : ranked)
+            log("  %8d x  %s\n", r.first, r.second.c_str());
+    }
+
     // Map a matched shape to a mode name, or nullptr if this shape has no
     // multiply-form control word and must stay soft.
     const char *classify(ql_dspv4_pm &pm, bool feedback, std::string &why)
@@ -631,6 +990,610 @@ struct QlDspV4Pass : public Pass {
         // subtract, A*B - C the reverse-subtract. The latter is only right with
         // CIN=1, which dspv4_apply_mode ties off.
         return st.add_mul_port == ID(B) ? "MULT_SUB_C" : "MULT_RSUB_C";
+    }
+
+    // Every C operand of this module that reads another emitted cell's P, bit 0
+    // on bit 0 and sign-extended above: directly, or through a fabric $add that
+    // also adds k (grouping 2). A zero-extended read goes to finder_refused. Any
+    // other read of a P is not a link and is not recorded. Then a $add on a
+    // plain link's consumer's P is tried as grouping 1.
+    std::vector<CascadeLink> find_links(RTLIL::Module *module, SigMap &sigmap)
+    {
+        std::vector<RTLIL::Cell *> cells;
+        for (auto cell : module->cells())
+            if (emitted_this_run.count(cell))
+                cells.push_back(cell);
+
+        dict<SigBit, RTLIL::Cell *> driver_of_bit_0;
+        for (auto cell : cells) {
+            SigBit bit = sigmap(cell->getPort(ID(P)))[0];
+            if (bit.wire != nullptr)
+                driver_of_bit_0[bit] = cell;
+        }
+        dict<SigBit, RTLIL::Cell *> adder_of_bit_0;
+        for (auto cell : module->cells())
+            if (is_foldable_add(cell)) {
+                SigBit bit = sigmap(cell->getPort(ID::Y))[0];
+                if (bit.wire != nullptr)
+                    adder_of_bit_0[bit] = cell;
+            }
+
+        std::vector<CascadeLink> links;
+        pool<RTLIL::Cell *> claimed_adders;
+        const ModuleNets nets(module, sigmap);
+        for (auto consumer : cells) {
+            const std::string &mode = mode_name_of.at(consumer);
+            if (!CASCADE_WORD.count(mode) || !consumer->hasPort(ID(C)))
+                continue;
+            SigSpec c = sigmap(consumer->getPort(ID(C)));
+            auto driver = driver_of_bit_0.find(c[0]);
+            if (driver != driver_of_bit_0.end()) {
+                find_plain_link(module, sigmap, consumer, driver->second, c, links);
+                continue;
+            }
+            auto adder = adder_of_bit_0.find(c[0]);
+            if (adder != adder_of_bit_0.end() && mode == ADDEND_CONSUMER_MODE)
+                find_grouping_2(module, sigmap, nets, consumer, adder->second, c, driver_of_bit_0, links, claimed_adders);
+        }
+        find_grouping_1(sigmap, nets, links, claimed_adders);
+        return links;
+    }
+
+    // A C that reads the source's P itself.
+    void find_plain_link(RTLIL::Module *module, SigMap &sigmap, RTLIL::Cell *consumer, RTLIL::Cell *source, const SigSpec &c,
+                         std::vector<CascadeLink> &links)
+    {
+        AlignedRead read = aligned_read(c, sigmap(source->getPort(ID(P))));
+        CascadeLink link;
+        link.source = source;
+        link.consumer = consumer;
+        link.sum_bits = read.bits;
+        link.consumer_mode = mode_name_of.at(consumer);
+        if (read.extension == Extension::SIGN) {
+            if (verbose)
+                log("  cascade candidate: %s.%s -> %s (%d-bit sum)\n", log_id(module), log_id(source), log_id(consumer), read.bits);
+            links.push_back(link);
+        } else if (read.extension == Extension::ZERO)
+            refuse_in_finder(link, CASCADE_READ_UNSIGNED);
+    }
+
+    // An $add the addend folds may index bit 0 of: A, B and Y all have bits.
+    static bool is_foldable_add(RTLIL::Cell *cell)
+    {
+        return cell->type == ID($add) && !cell->getPort(ID::A).empty() && !cell->getPort(ID::B).empty() && !cell->getPort(ID::Y).empty();
+    }
+
+    void refuse_in_finder(const CascadeLink &link, const std::string &reason)
+    {
+        log_refused_link(link, reason);
+        finder_refused.push_back({link, reason});
+    }
+
+    void log_refused_link(const CascadeLink &link, const std::string &reason)
+    {
+        if (verbose)
+            log("  cascade link refused: %s.%s -> %s: %s\n", log_id(link.source->module), log_id(link.source), log_id(link.consumer), reason.c_str());
+    }
+
+    // Count one refused link under its reason. The caller takes it out of the
+    // candidate list.
+    void refuse_link(const CascadeLink &link, const std::string &reason)
+    {
+        cascade_stall[reason]++;
+        log_refused_link(link, reason);
+    }
+
+    static void remove_links(std::vector<CascadeLink> &links, const pool<const CascadeLink *> &refused)
+    {
+        links.erase(std::remove_if(links.begin(), links.end(), [&](const CascadeLink &link) { return refused.count(&link) != 0; }), links.end());
+    }
+
+    // Step 0: move a source's link register from its consumers' C banks into
+    // its own P bank, when every check passes. A register that stays is
+    // refused by rule 1's CREG check.
+    void move_link_registers(RTLIL::Module *module, SigMap &sigmap, const std::vector<CascadeLink> &links)
+    {
+        dict<RTLIL::Cell *, std::vector<const CascadeLink *>> registered_links_of;
+        for (const CascadeLink &link : links)
+            if (link.consumer->getParam(ID(CREG)).as_bool())
+                registered_links_of[link.source].push_back(&link);
+        dict<SigBit, RTLIL::Cell *> not_driving = not_cells_by_output(module, sigmap);
+        ModuleNets nets(module, sigmap);
+        for (auto &it : registered_links_of) {
+            RTLIL::Cell *source = it.first;
+            std::vector<RTLIL::Cell *> fabric_copies;
+            std::string reason = why_register_stays(nets, sigmap, not_driving, source, it.second, fabric_copies);
+            if (!reason.empty()) {
+                register_not_moved[reason] += GetSize(it.second);
+                if (verbose)
+                    log("  cascade: register into %s.%s not moved: %s\n", log_id(module), log_id(source), reason.c_str());
+                continue;
+            }
+            move_register(source, it.second);
+            if (verbose)
+                log("  cascade: register into %s.%s moved\n", log_id(module), log_id(source));
+            for (auto flop : fabric_copies)
+                remove_fabric_copy(module, flop);
+            registers_moved++;
+            nets = ModuleNets(module, sigmap);
+        }
+    }
+
+    // The first of step 0's checks that fails, or "" when all pass. Each
+    // check returns on its own line.
+    std::string why_register_stays(const ModuleNets &nets, SigMap &sigmap, const dict<SigBit, RTLIL::Cell *> &not_driving, RTLIL::Cell *source,
+                                   const std::vector<const CascadeLink *> &registered, std::vector<RTLIL::Cell *> &fabric_copies)
+    {
+        RTLIL::Cell *first = registered[0]->consumer;
+        if (source->getParam(ID(PREG)).as_bool())
+            return "the source already has a P register";
+        if (nets.p_is_kept(sigmap, source))
+            return "the source's P is marked keep";
+        pool<RTLIL::Cell *> registered_consumers;
+        for (auto link : registered)
+            registered_consumers.insert(link->consumer);
+        for (auto &reader : nets.readers_of(sigmap, source, ID(P))) {
+            if (reader.port == ID(C) && registered_consumers.count(reader.cell))
+                continue;
+            if (reader.cell != nullptr && reader.port == ID::D && is_matcher_flop(reader.cell)) {
+                fabric_copies.push_back(reader.cell); // decided below, once the consumers agree
+                continue;
+            }
+            return "the source's P has another reader";
+        }
+        for (auto link : registered)
+            if (!same_c_register(sigmap, not_driving, first, link->consumer))
+                return "the source's readers register it differently (different CLK, CEC, or RSTN)";
+        for (auto flop : fabric_copies)
+            if (!is_copy_of_c_register(sigmap, not_driving, flop, source, first))
+                return "the source's P has another reader";
+        if (source->hasPort(ID(CLK)) && sigmap(source->getPort(ID(CLK))) != sigmap(first->getPort(ID(CLK))))
+            return "the source is on another clock";
+        if (enables_after_move(sigmap, not_driving, source, first) > DSPV4_MAX_CE_SIGNALS)
+            return stringf("the source would need more than %d distinct clock enables", DSPV4_MAX_CE_SIGNALS);
+        return "";
+    }
+
+    // The distinct clock enables on the source's CE pins once its P bank takes
+    // the consumer's CEC. A tied pin needs no signal.
+    static int enables_after_move(SigMap &sigmap, const dict<SigBit, RTLIL::Cell *> &not_driving, RTLIL::Cell *source, RTLIL::Cell *consumer)
+    {
+        std::vector<std::pair<bool, SigSpec>> enables;
+        auto note = [&](RTLIL::Cell *cell, RTLIL::IdString pin) {
+            if (sigmap(cell->getPort(pin)).is_fully_const())
+                return;
+            auto written = as_written(sigmap, not_driving, cell, pin);
+            if (std::find(enables.begin(), enables.end(), written) == enables.end())
+                enables.push_back(written);
+        };
+        for (auto pin : {ID(CEA), ID(CEB), ID(CEC), ID(CED)})
+            note(source, pin);
+        note(consumer, ID(CEC));
+        return GetSize(enables);
+    }
+
+    // The output of each one-bit $not, after sigmap.
+    static dict<SigBit, RTLIL::Cell *> not_cells_by_output(RTLIL::Module *module, SigMap &sigmap)
+    {
+        dict<SigBit, RTLIL::Cell *> not_driving;
+        for (auto cell : module->cells())
+            if (cell->type == ID($not) && GetSize(cell->getPort(ID::Y)) == 1)
+                not_driving[sigmap(cell->getPort(ID::Y))[0]] = cell;
+        return not_driving;
+    }
+
+    // A net as the RTL wrote it. The pass puts one $not of its own in front of
+    // an active-low enable or an active-high reset, so look through it.
+    static std::pair<bool, SigSpec> net_as_written(SigMap &sigmap, const dict<SigBit, RTLIL::Cell *> &not_driving, const SigSpec &raw)
+    {
+        SigSpec net = sigmap(raw);
+        if (GetSize(net) == 1 && not_driving.count(net[0]))
+            return {true, sigmap(not_driving.at(net[0])->getPort(ID::A))};
+        return {false, net};
+    }
+
+    static std::pair<bool, SigSpec> as_written(SigMap &sigmap, const dict<SigBit, RTLIL::Cell *> &not_driving, RTLIL::Cell *cell,
+                                               RTLIL::IdString port)
+    {
+        return net_as_written(sigmap, not_driving, cell->getPort(port));
+    }
+
+    // Two consumers' C registers are one register: one clock, and one enable
+    // and one reset as the RTL wrote them.
+    static bool same_c_register(SigMap &sigmap, const dict<SigBit, RTLIL::Cell *> &not_driving, RTLIL::Cell *x, RTLIL::Cell *y)
+    {
+        return sigmap(x->getPort(ID(CLK))) == sigmap(y->getPort(ID(CLK))) &&
+               as_written(sigmap, not_driving, x, ID(CEC)) == as_written(sigmap, not_driving, y, ID(CEC)) &&
+               as_written(sigmap, not_driving, x, ID(RSTN)) == as_written(sigmap, not_driving, y, ID(RSTN));
+    }
+
+    // The flop types the matcher takes into a register bank.
+    static bool is_matcher_flop(RTLIL::Cell *cell) { return cell->type.in(ID($dff), ID($dffe), ID($sdff), ID($sdffe)); }
+
+    // A flop's enable or reset as a DSP port would carry it, in as_written()'s
+    // form. `inverted_at_dsp`: the DSP port holds the inverse of the flop's
+    // net. A flop with no such port matches the DSP's constant 1.
+    static std::pair<bool, SigSpec> flop_control_as_written(SigMap &sigmap, const dict<SigBit, RTLIL::Cell *> &not_driving, RTLIL::Cell *flop,
+                                                            RTLIL::IdString port, bool inverted_at_dsp)
+    {
+        if (!flop->hasPort(port))
+            return {false, SigSpec(State::S1)};
+        auto written = net_as_written(sigmap, not_driving, flop->getPort(port));
+        return {written.first != inverted_at_dsp, written.second};
+    }
+
+    // True when `flop` is a copy of `consumer`'s C register that the source's
+    // P bank can stand for: the matcher's own rules for a P register, D from
+    // the source's P, and the same clock, enable and reset.
+    static bool is_copy_of_c_register(SigMap &sigmap, const dict<SigBit, RTLIL::Cell *> &not_driving, RTLIL::Cell *flop, RTLIL::Cell *source,
+                                      RTLIL::Cell *consumer)
+    {
+        if (!flop->getParam(ID(CLK_POLARITY)).as_bool())
+            return false;
+        if (dspv4_flop_attrs_block(flop))
+            return false;
+        if (flop->hasPort(ID(SRST)) && !flop->getParam(ID(SRST_VALUE)).is_fully_zero())
+            return false;
+        pool<SigBit> p_bits;
+        for (auto bit : sigmap(source->getPort(ID(P))))
+            p_bits.insert(bit);
+        for (auto bit : sigmap(flop->getPort(ID::D)))
+            if (bit.wire == nullptr || !p_bits.count(bit))
+                return false;
+        bool enable_inverted = flop->hasPort(ID::EN) && !flop->getParam(ID(EN_POLARITY)).as_bool();
+        bool reset_inverted = flop->hasPort(ID(SRST)) && flop->getParam(ID(SRST_POLARITY)).as_bool();
+        return sigmap(flop->getPort(ID::CLK)) == sigmap(consumer->getPort(ID(CLK))) &&
+               flop_control_as_written(sigmap, not_driving, flop, ID::EN, enable_inverted) == as_written(sigmap, not_driving, consumer, ID(CEC)) &&
+               flop_control_as_written(sigmap, not_driving, flop, ID(SRST), reset_inverted) == as_written(sigmap, not_driving, consumer, ID(RSTN));
+    }
+
+    // The source's P bank takes the consumers' C register, with its clock,
+    // enable and reset. Each consumer keeps its CLK and RSTN for its other banks.
+    static void move_register(RTLIL::Cell *source, const std::vector<const CascadeLink *> &registered)
+    {
+        RTLIL::Cell *first = registered[0]->consumer;
+        source->setParam(ID(PREG), RTLIL::Const(1, 1));
+        source->setPort(ID(CLK), first->getPort(ID(CLK)));
+        source->setPort(ID(CEP), first->getPort(ID(CEC)));
+        source->setPort(ID(ACCRSTN), first->getPort(ID(RSTN)));
+        for (auto link : registered) {
+            link->consumer->setParam(ID(CREG), RTLIL::Const(0, 1));
+            link->consumer->setPort(ID(CEC), SigSpec(State::S1));
+        }
+    }
+
+    // The flop's D is the source's P, which is registered now, so each Q bit
+    // becomes the D bit it used to register.
+    void remove_fabric_copy(RTLIL::Module *module, RTLIL::Cell *flop)
+    {
+        if (verbose)
+            log("  cascade: fabric copy %s of the link register removed\n", log_id(flop));
+        RTLIL::SigSpec q = flop->getPort(ID::Q), d = flop->getPort(ID::D);
+        module->remove(flop);
+        module->connect(q, d);
+    }
+
+    // Rule 1, first check: PCIN has no register, so a link the consumer
+    // registered stays on C.
+    void drop_registered_links(std::vector<CascadeLink> &links)
+    {
+        pool<const CascadeLink *> registered;
+        for (const CascadeLink &link : links)
+            if (link.consumer->getParam(ID(CREG)).as_bool()) {
+                refuse_link(link, CASCADE_REGISTERED);
+                registered.insert(&link);
+            }
+        remove_links(links, registered);
+    }
+
+    // The sources that are no link's consumer.
+    static pool<RTLIL::Cell *> heads_of(const std::vector<CascadeLink> &links)
+    {
+        pool<RTLIL::Cell *> consumers, heads;
+        for (const CascadeLink &link : links)
+            consumers.insert(link.consumer);
+        for (const CascadeLink &link : links)
+            if (!consumers.count(link.source))
+                heads.insert(link.source);
+        return heads;
+    }
+
+    // The links reachable from a head, each after the link into its source;
+    // from the heads in `starts` only, when it is given. A loop has no head,
+    // so its links are not in the list.
+    static std::vector<CascadeLink *> links_from_heads(std::vector<CascadeLink> &links, const pool<RTLIL::Cell *> *starts)
+    {
+        pool<RTLIL::Cell *> heads = heads_of(links);
+        dict<RTLIL::Cell *, std::vector<CascadeLink *>> links_out_of;
+        for (CascadeLink &link : links)
+            links_out_of[link.source].push_back(&link);
+        std::vector<RTLIL::Cell *> cells;
+        pool<RTLIL::Cell *> added;
+        for (const CascadeLink &link : links)
+            if (heads.count(link.source) && (starts == nullptr || starts->count(link.source)) && added.insert(link.source).second)
+                cells.push_back(link.source);
+        // A consumer has one link into it, so each cell is added once.
+        std::vector<CascadeLink *> order;
+        for (size_t i = 0; i < cells.size(); i++) {
+            auto out = links_out_of.find(cells[i]);
+            if (out == links_out_of.end())
+                continue;
+            for (CascadeLink *link : out->second) {
+                order.push_back(link);
+                cells.push_back(link->consumer);
+            }
+        }
+        return order;
+    }
+
+    // Rule 1, second check, down each chain from its head. A link stays on C
+    // when its RTL sum is too narrow for the source's P range and the consumer
+    // keeps more bits than it reads. A link with an addend also needs the wire
+    // its fold removes to have held its partial sum: in grouping 2 the link
+    // stays on C, in grouping 1 only the fold is declined.
+    void drop_narrow_links(SigMap &sigmap, std::vector<CascadeLink> &links, const pool<RTLIL::Cell *> *starts = nullptr)
+    {
+        pool<const CascadeLink *> refused;
+        // Set for a consumer when its link passes. A source with no entry is a
+        // head, or sits below a refused link: its own C wire bounds it.
+        dict<RTLIL::Cell *, uint64_t> range_of;
+        dict<RTLIL::Cell *, bool> full_port_of;
+        for (CascadeLink *link : links_from_heads(links, starts)) {
+            RTLIL::Cell *source = link->source;
+            bool is_full_port = full_port_of.count(source) ? full_port_of.at(source) : p_range_is_full_port(source, nullptr, false);
+            uint64_t range = range_of.count(source) ? range_of.at(source) : p_range(sigmap, source, nullptr, 0);
+            int need = is_full_port ? DSPV4_P_WIDTH : bits_for(range);
+            bool sum_holds_range = link->sum_bits >= need;
+            bool keeps_no_more_than_read = result_bits_of.at(link->consumer) <= link->sum_bits;
+            if (!sum_holds_range && !keeps_no_more_than_read) {
+                refuse_link(*link, has_p_range_formula(source) ? CASCADE_TOO_NARROW : CASCADE_NO_FORMULA);
+                refused.insert(link);
+                continue;
+            }
+            if (link->grouping != 0 && !removed_wire_holds(sigmap, *link, range, is_full_port)) {
+                if (link->grouping == 2) {
+                    refuse_link(*link, ADDEND_WIRE_TOO_NARROW);
+                    refused.insert(link);
+                    continue;
+                }
+                decline_grouping(*link, ADDEND_WIRE_TOO_NARROW);
+            }
+            range_of[link->consumer] = p_range(sigmap, link->consumer, link, range);
+            full_port_of[link->consumer] = p_range_is_full_port(link->consumer, link, is_full_port);
+        }
+        remove_links(links, refused);
+    }
+
+    // Rule 2: a loop of links has no head, and could not be placed. Each loop
+    // loses one link whose source has a P register, or any link if none has;
+    // of several, the one into the cell first in name order. The cell it
+    // entered is then a head, so rule 1's width walk runs again from the new
+    // heads.
+    void break_loops(SigMap &sigmap, std::vector<CascadeLink> &links)
+    {
+        pool<RTLIL::Cell *> heads_before = heads_of(links);
+        pool<const CascadeLink *> cut;
+        for (const CascadeLink *dropped : links_that_break_loops(links)) {
+            cut.insert(dropped);
+            refuse_link(*dropped, CASCADE_LOOP);
+        }
+        remove_links(links, cut);
+
+        pool<RTLIL::Cell *> new_heads;
+        for (auto head : heads_of(links))
+            if (!heads_before.count(head)) {
+                new_heads.insert(head);
+                if (verbose)
+                    log("  cascade: %s.%s is a head now: its loop lost a link\n", log_id(head->module), log_id(head));
+            }
+        if (!new_heads.empty())
+            drop_narrow_links(sigmap, links, &new_heads);
+    }
+
+    // Walk back from each link along the links into its source. A walk that
+    // comes back to the link's consumer has found a loop. Returns the link to
+    // drop from each loop, once per loop, in the order the loops are found.
+    // Plain and PCIN>>17 links alike: a consumer has one link into it.
+    template <typename Link> static std::vector<const Link *> links_that_break_loops(const std::vector<Link> &links)
+    {
+        dict<RTLIL::Cell *, const Link *> link_into;
+        for (const Link &link : links)
+            link_into[link.consumer] = &link;
+        pool<const Link *> on_a_cut_loop;
+        std::vector<const Link *> cut;
+        for (const Link &start : links) {
+            if (on_a_cut_loop.count(&start))
+                continue;
+            std::vector<const Link *> walked = {&start};
+            RTLIL::Cell *cell = start.source;
+            // Bounded, so a walk that enters a loop it did not start on ends.
+            for (size_t steps = 0; steps < links.size(); steps++) {
+                if (cell == start.consumer) {
+                    for (const Link *link : walked)
+                        on_a_cut_loop.insert(link);
+                    cut.push_back(loop_link_to_drop(walked));
+                    break;
+                }
+                auto in = link_into.find(cell);
+                if (in == link_into.end())
+                    break;
+                walked.push_back(in->second);
+                cell = in->second->source;
+            }
+        }
+        return cut;
+    }
+
+    // The loop link to drop: one whose source has a P register, the one into
+    // the cell first in name order. No CREG link is left by now (rule 1, or
+    // the PCIN>>17 finder), so a loop's register is a PREG. A loop with no
+    // register at all, a combinational loop in the RTL, drops the link into the
+    // cell first in name order.
+    template <typename Link> static const Link *loop_link_to_drop(const std::vector<const Link *> &loop)
+    {
+        const Link *chosen = nullptr;
+        for (const Link *link : loop) {
+            if (!link->source->getParam(ID(PREG)).as_bool())
+                continue;
+            if (chosen == nullptr || name_sorts_first(link->consumer, chosen->consumer))
+                chosen = link;
+        }
+        if (chosen == nullptr)
+            for (const Link *link : loop)
+                if (chosen == nullptr || name_sorts_first(link->consumer, chosen->consumer))
+                    chosen = link;
+        return chosen;
+    }
+
+    // Rule 3: a source with several consumers keeps the link to the one whose
+    // chain below is longest; of equal ones, the consumer first in name order.
+    // Lengths are counted on the links rules 1 and 2 left, before any is made.
+    void one_consumer_per_source(std::vector<CascadeLink> &links)
+    {
+        dict<RTLIL::Cell *, std::vector<const CascadeLink *>> links_out_of;
+        for (const CascadeLink &link : links)
+            links_out_of[link.source].push_back(&link);
+        dict<RTLIL::Cell *, int> length_of;
+        pool<const CascadeLink *> dropped;
+        for (auto &it : links_out_of) {
+            if (GetSize(it.second) < 2)
+                continue;
+            const CascadeLink *kept = it.second[0];
+            for (const CascadeLink *link : it.second) {
+                int length = chain_length_from(link->consumer, links_out_of, length_of);
+                int kept_length = chain_length_from(kept->consumer, links_out_of, length_of);
+                if (length > kept_length || (length == kept_length && name_sorts_first(link->consumer, kept->consumer)))
+                    kept = link;
+            }
+            for (const CascadeLink *link : it.second)
+                if (link != kept) {
+                    dropped.insert(link);
+                    refuse_link(*link, CASCADE_SHORTER);
+                }
+        }
+        remove_links(links, dropped);
+    }
+
+    // Rule 4: a chain holds at most chain_max cells. The link that would make it
+    // longer stays on C, and the count starts again below it.
+    void limit_chain_length(std::vector<CascadeLink> &links)
+    {
+        pool<const CascadeLink *> cut;
+        dict<RTLIL::Cell *, int> cells_up_to;
+        for (const CascadeLink *link : links_from_heads(links, nullptr)) {
+            int cells = cells_up_to.count(link->source) ? cells_up_to.at(link->source) : 1;
+            if (cells >= chain_max) {
+                cut.insert(link);
+                refuse_link(*link, CASCADE_TOO_LONG);
+                cells_up_to[link->consumer] = 1;
+            } else
+                cells_up_to[link->consumer] = cells + 1;
+        }
+        remove_links(links, cut);
+    }
+
+    // The cells on the longest chain that starts at `cell`. Rule 2 has cut
+    // every loop, so the walk ends.
+    static int chain_length_from(RTLIL::Cell *cell, const dict<RTLIL::Cell *, std::vector<const CascadeLink *>> &links_out_of,
+                                 dict<RTLIL::Cell *, int> &length_of)
+    {
+        auto known = length_of.find(cell);
+        if (known != length_of.end())
+            return known->second;
+        int longest = 0;
+        auto out = links_out_of.find(cell);
+        if (out != links_out_of.end())
+            for (const CascadeLink *link : out->second)
+                longest = std::max(longest, chain_length_from(link->consumer, links_out_of, length_of));
+        return length_of[cell] = longest + 1;
+    }
+
+    // The cells on the chain that starts at each head.
+    static dict<RTLIL::Cell *, int> chain_cells_by_head(const std::vector<CascadeLink> &links)
+    {
+        dict<RTLIL::Cell *, std::vector<const CascadeLink *>> links_out_of;
+        for (const CascadeLink &link : links)
+            links_out_of[link.source].push_back(&link);
+        dict<RTLIL::Cell *, int> length_of, cells_of_head;
+        for (auto head : heads_of(links))
+            cells_of_head[head] = chain_length_from(head, links_out_of, length_of);
+        return cells_of_head;
+    }
+
+    // The cells in the longest chain the links form; 0 when there is none.
+    static int longest_chain_in(const std::vector<CascadeLink> &links)
+    {
+        int longest = 0;
+        for (auto &it : chain_cells_by_head(links))
+            longest = std::max(longest, it.second);
+        return longest;
+    }
+
+    // Name order is text order, never IdString order, which is the order the
+    // names were first made in the run.
+    static bool name_sorts_first(RTLIL::Cell *a, RTLIL::Cell *b) { return RTLIL::sort_by_name_str<RTLIL::Cell>()(a, b); }
+
+    // The accumulators have a formula too: the full port.
+    bool has_p_range_formula(RTLIL::Cell *cell)
+    {
+        const std::string &mode = mode_name_of.at(cell);
+        return P_RANGE_ROWS.count(mode) || ACCUMULATOR_MODES.count(mode);
+    }
+
+    // True when only the 50-bit port bounds what the cell's P can reach.
+    bool p_range_is_full_port(RTLIL::Cell *cell, const CascadeLink *incoming, bool source_is_full_port)
+    {
+        if (!P_RANGE_ROWS.count(mode_name_of.at(cell))) // an accumulator, or a mode with no formula
+            return true;
+        return incoming != nullptr && source_is_full_port;
+    }
+
+    // The largest magnitude the cell's P can reach; 0 when only the port bounds
+    // it. `incoming` is the link on its C, or nullptr for a head, and
+    // `source_range` is that link's source's range.
+    uint64_t p_range(SigMap &sigmap, RTLIL::Cell *cell, const CascadeLink *incoming, uint64_t source_range)
+    {
+        auto row = P_RANGE_ROWS.find(mode_name_of.at(cell));
+        if (row == P_RANGE_ROWS.end())
+            return 0;
+        uint64_t range = cell_product_bound(sigmap, cell, row->second.operands);
+        if (incoming != nullptr) {
+            range += source_range;
+            if (incoming->addend_bits > 0)
+                range += uint64_t(1) << (incoming->addend_bits - 1);
+        } else if (row->second.adds_c)
+            range += uint64_t(1) << (signed_width(sigmap(cell->getPort(ID(C)))) - 1);
+        return range;
+    }
+
+    // Move one link from the consumer's C to the dedicated wire. P is left
+    // alone: it keeps driving whatever else reads it.
+    void make_link(RTLIL::Module *module, SigMap &sigmap, const CascadeLink &link)
+    {
+        RTLIL::Wire *wire = module->addWire(NEW_ID, DSPV4_P_WIDTH);
+        link.source->setPort(ID(PCOUT), wire);
+        pcout_in_use.insert(link.source);
+        link.consumer->setPort(ID(PCIN), wire);
+        if (link.grouping == 0) {
+            link.consumer->unsetPort(ID(C));
+            change_mode(link.consumer, CASCADE_WORD.at(link.consumer_mode));
+            return;
+        }
+        // The finder tries the groupings on this mode only.
+        log_assert(link.consumer_mode == ADDEND_CONSUMER_MODE);
+        make_addend_link(module, sigmap, link);
+    }
+
+    // Give an emitted cell a new mode, and move it in the tally that the
+    // `modes inferred` line prints.
+    void change_mode(RTLIL::Cell *cell, const std::string &new_name)
+    {
+        std::string &name = mode_name_of.at(cell);
+        dspv4_apply_mode(cell, dspv4_mode(new_name.c_str()));
+        if (--mode_count[name] == 0)
+            mode_count.erase(name);
+        mode_count[new_name]++;
+        name = new_name;
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1919,6 +2882,9 @@ struct QlDspV4Pass : public Pass {
         // happened. The tests assert those lines, so they have to mean what
         // they say.
         mode_count[mode_name]++;
+        emitted_this_run.insert(cell);
+        result_bits_of[cell] = GetSize(result);
+        mode_name_of[cell] = mode_name;
         for (auto &reason : left_in_fabric)
             note_stall(st.mul, reason);
         for (auto &reason : walk_counts)
@@ -3009,6 +3975,447 @@ struct QlDspV4Pass : public Pass {
                     bit_users[bit]++;
     }
 
+    // ---- A per-stage addend k beside a link (MULT_ADD_C_CASC) ----
+    // Kept below emit() and the other NEW_ID sites: those cell names carry
+    // their source line, and the netlist at -chain_max 0 must not change.
+
+    // A $add input that reads an emitted cell's P from bit 0.
+    struct LinkInput {
+        RTLIL::Cell *source;
+        bool on_a;
+        AlignedRead read;
+    };
+
+    // The inputs of `add` that read an emitted cell's P from bit 0, sign- or
+    // zero-extended, in name order of that cell.
+    static std::vector<LinkInput> link_inputs(SigMap &sigmap, RTLIL::Cell *add, const dict<SigBit, RTLIL::Cell *> &driver_of_bit_0)
+    {
+        std::vector<LinkInput> inputs;
+        for (bool on_a : {true, false}) {
+            SigSpec in = sigmap(add->getPort(on_a ? ID::A : ID::B));
+            auto driver = driver_of_bit_0.find(in[0]);
+            if (driver == driver_of_bit_0.end())
+                continue;
+            AlignedRead read = aligned_read(in, sigmap(driver->second->getPort(ID(P))));
+            if (read.extension != Extension::OTHER)
+                inputs.push_back({driver->second, on_a, read});
+        }
+        if (GetSize(inputs) == 2 && name_sorts_first(inputs[1].source, inputs[0].source))
+            std::swap(inputs[0], inputs[1]);
+        return inputs;
+    }
+
+    static bool reads_signed(RTLIL::Cell *add, bool on_a) { return add->getParam(on_a ? ID::A_SIGNED : ID::B_SIGNED).as_bool(); }
+
+    // Grouping 2, a*b + (prev + k): the consumer's C is t, a fabric $add's sum,
+    // and one $add input is prev, another cell's P. The link carries prev and k
+    // moves to C. C must read all of t, and the $add all of prev, from bit 0.
+    void find_grouping_2(RTLIL::Module *module, SigMap &sigmap, const ModuleNets &nets, RTLIL::Cell *consumer, RTLIL::Cell *add, const SigSpec &c,
+                         const dict<SigBit, RTLIL::Cell *> &driver_of_bit_0, std::vector<CascadeLink> &links, pool<RTLIL::Cell *> &claimed_adders)
+    {
+        SigSpec t = sigmap(add->getPort(ID::Y));
+        AlignedRead t_read = aligned_read(c, t);
+        if (t_read.bits < GetSize(t) || t_read.extension == Extension::OTHER)
+            return;
+        std::vector<LinkInput> inputs = link_inputs(sigmap, add, driver_of_bit_0);
+        if (inputs.empty())
+            return;
+        // Of two, the first in name order that the $add reads signed and sign-extended.
+        const LinkInput *in_p = &inputs[0];
+        for (auto &input : inputs)
+            if (input.read.extension == Extension::SIGN && reads_signed(add, input.on_a)) {
+                in_p = &input;
+                break;
+            }
+
+        CascadeLink link;
+        link.source = in_p->source;
+        link.consumer = consumer;
+        link.sum_bits = in_p->read.bits;
+        link.consumer_mode = mode_name_of.at(consumer);
+        if (t_read.extension == Extension::ZERO || in_p->read.extension == Extension::ZERO) {
+            refuse_in_finder(link, CASCADE_READ_UNSIGNED);
+            return;
+        }
+        if (!reads_signed(add, in_p->on_a)) {
+            refuse_in_finder(link, ADDEND_READ_UNSIGNED);
+            return;
+        }
+        std::vector<Reader> t_readers = nets.readers_of(sigmap, add, ID::Y);
+        if (GetSize(t_readers) != 1) {
+            refuse_in_finder(link, ADDEND_OTHER_READER);
+            return;
+        }
+        if (add->get_bool_attribute(ID::keep) || nets.net_is_kept(sigmap, t)) {
+            refuse_in_finder(link, ADDEND_KEPT);
+            return;
+        }
+        link.grouping = 2;
+        link.addend_adder = add;
+        link.removed_bits = GetSize(t);
+        link.addend_bits = signed_width(sigmap(add->getPort(in_p->on_a ? ID::B : ID::A)));
+        if (verbose) {
+            log("  cascade candidate: %s.%s -> %s (%d-bit sum, addend grouping 2)\n", log_id(module), log_id(link.source), log_id(consumer),
+                link.sum_bits);
+            if (GetSize(inputs) == 2)
+                log("  cascade: %s: %s's P is the link, the other input is the addend\n", log_id(add), log_id(link.source));
+        }
+        links.push_back(link);
+        claimed_adders.insert(add);
+    }
+
+    // A plain link whose consumer's P one $add reads: grouping 1's candidate.
+    struct Grouping1Try {
+        CascadeLink *link;
+        RTLIL::IdString port;
+        int p_readers;
+    };
+
+    // Grouping 1, (a*b + prev) + k: a fabric $add reads a plain link's
+    // consumer's P. Folding it puts k on the consumer's C, and the consumer's P
+    // drives the $add's sum. A failed check declines the fold and keeps the
+    // plain link. Each consumer on one $add is tried, in name order, and the
+    // first that passes takes it.
+    void find_grouping_1(SigMap &sigmap, const ModuleNets &nets, std::vector<CascadeLink> &links, const pool<RTLIL::Cell *> &claimed_adders)
+    {
+        std::vector<RTLIL::Cell *> adders;
+        dict<RTLIL::Cell *, std::vector<Grouping1Try>> tries_on;
+        for (CascadeLink &link : links) {
+            if (link.grouping != 0 || link.consumer_mode != ADDEND_CONSUMER_MODE)
+                continue;
+            std::vector<Reader> readers = nets.readers_of(sigmap, link.consumer, ID(P));
+            const Reader *on_adder = nullptr;
+            bool claimed = false;
+            for (auto &reader : readers)
+                if (reader.cell != nullptr && is_foldable_add(reader.cell) && reader.port.in(ID::A, ID::B)) {
+                    claimed = claimed || claimed_adders.count(reader.cell);
+                    if (on_adder == nullptr)
+                        on_adder = &reader;
+                }
+            if (on_adder == nullptr)
+                continue;
+            if (claimed) {
+                if (verbose)
+                    log("  cascade: %s -> %s: grouping 1 skipped, its $add is grouping 2's\n", log_id(link.source), log_id(link.consumer));
+                continue;
+            }
+            if (!tries_on.count(on_adder->cell))
+                adders.push_back(on_adder->cell);
+            tries_on[on_adder->cell].push_back({&link, on_adder->port, GetSize(readers)});
+        }
+        for (auto add : adders) {
+            std::vector<Grouping1Try> &tries = tries_on.at(add);
+            std::sort(tries.begin(), tries.end(),
+                      [](const Grouping1Try &x, const Grouping1Try &y) { return name_sorts_first(x.link->consumer, y.link->consumer); });
+            const Grouping1Try *chosen = nullptr;
+            int chosen_s_bits = 0, passed = 0;
+            for (auto &attempt : tries) {
+                int s_bits = check_grouping_1(sigmap, nets, add, attempt);
+                if (s_bits == 0)
+                    continue;
+                passed++;
+                if (chosen == nullptr) {
+                    chosen = &attempt;
+                    chosen_s_bits = s_bits;
+                }
+            }
+            if (chosen != nullptr)
+                take_grouping_1(sigmap, add, *chosen, chosen_s_bits, passed);
+        }
+    }
+
+    // The finder's grouping-1 checks on one try. Returns the width of s, a*b +
+    // prev, as the $add reads it, or 0 when this consumer cannot take the $add.
+    // A failed check is a counted decline; a read that is not all of s from
+    // bit 0 is no attempt and is not counted.
+    int check_grouping_1(SigMap &sigmap, const ModuleNets &nets, RTLIL::Cell *add, const Grouping1Try &attempt)
+    {
+        CascadeLink &link = *attempt.link;
+        AlignedRead s_read = aligned_read(sigmap(add->getPort(attempt.port)), sigmap(link.consumer->getPort(ID(P))));
+        if (s_read.extension != Extension::SIGN) {
+            if (verbose)
+                log("  cascade: %s -> %s: not grouping 1, %s does not read the whole result\n", log_id(link.source), log_id(link.consumer),
+                    log_id(add));
+            return 0;
+        }
+        const char *reason = nullptr;
+        if (attempt.p_readers != 1)
+            reason = ADDEND_OTHER_READER;
+        else if (!reads_signed(add, attempt.port == ID::A))
+            reason = ADDEND_READ_UNSIGNED;
+        else if (GetSize(add->getPort(ID::Y)) > DSPV4_P_WIDTH)
+            reason = ADDEND_RESULT_TOO_WIDE;
+        else if (link.consumer->getParam(ID(PREG)).as_bool())
+            reason = ADDEND_SUM_REGISTERED;
+        else if (add->get_bool_attribute(ID::keep) || nets.p_is_kept(sigmap, link.consumer))
+            reason = ADDEND_KEPT;
+        if (reason != nullptr) {
+            decline_grouping(link, reason);
+            return 0;
+        }
+        return s_read.bits;
+    }
+
+    void take_grouping_1(SigMap &sigmap, RTLIL::Cell *add, const Grouping1Try &attempt, int s_bits, int passed)
+    {
+        CascadeLink &link = *attempt.link;
+        link.grouping = 1;
+        link.addend_adder = add;
+        link.removed_bits = s_bits;
+        link.addend_bits = signed_width(sigmap(add->getPort(attempt.port == ID::A ? ID::B : ID::A)));
+        if (verbose)
+            log("  cascade: %s -> %s: grouping 1, %s folds%s\n", log_id(link.source), log_id(link.consumer), log_id(add),
+                passed > 1 ? ", first in name order of the cells that can take it" : "");
+    }
+
+    // A grouping-1 check failed. The link stays, as a plain link; only the $add
+    // fold is declined, so it is not counted as a refusal.
+    void decline_grouping(CascadeLink &link, const std::string &reason)
+    {
+        grouping_declined[reason]++;
+        if (verbose)
+            log("  cascade: %s -> %s: grouping 1 declined, %s; plain link kept\n", log_id(link.source), log_id(link.consumer), reason.c_str());
+        link.grouping = 0;
+        link.addend_adder = nullptr;
+        link.addend_bits = 0;
+        link.removed_bits = 0;
+    }
+
+    // The RTL wire an addend fold removes held its partial sum: a*b + prev in
+    // grouping 1, prev + k in grouping 2. The DSP carries 50 bits there.
+    bool removed_wire_holds(SigMap &sigmap, const CascadeLink &link, uint64_t source_range, bool source_is_full_port)
+    {
+        if (source_is_full_port)
+            return link.removed_bits >= DSPV4_P_WIDTH;
+        uint64_t added = link.grouping == 1 ? cell_product_bound(sigmap, link.consumer, P_RANGE_ROWS.at(link.consumer_mode).operands)
+                                            : uint64_t(1) << (link.addend_bits - 1);
+        return link.removed_bits >= bits_for(source_range + added);
+    }
+
+    // The addend k goes on the consumer's C and the $add goes. In grouping 1
+    // the consumer's P drives what the $add's sum drove.
+    void make_addend_link(RTLIL::Module *module, SigMap &sigmap, const CascadeLink &link)
+    {
+        RTLIL::Cell *add = link.addend_adder;
+        RTLIL::Cell *dsp = link.grouping == 1 ? link.consumer : link.source;
+        bool a_is_dsp = sigmap(add->getPort(ID::A))[0] == sigmap(dsp->getPort(ID(P)))[0];
+        RTLIL::SigSpec k = add->getPort(a_is_dsp ? ID::B : ID::A);
+        k.extend_u0(DSPV4_C_WIDTH, reads_signed(add, !a_is_dsp));
+        link.consumer->setPort(ID(C), k);
+        if (link.grouping == 1) {
+            // The finder declined a sum wider than P.
+            RTLIL::SigSpec y = add->getPort(ID::Y);
+            module->connect(y, link.consumer->getPort(ID(P)).extract(0, GetSize(y)));
+        }
+        module->remove(add);
+        change_mode(link.consumer, ADDEND_LINK_MODE);
+    }
+
+    // ---- A wide multiply's pieces joined by PCIN >> 17 (MULT_ADD_PCIN17) ----
+
+    // Every MULT_ADD_C cell whose C operand reads another emitted cell's P
+    // shifted right by 17 bits (C[n] = P[n+17], sign-extended above).
+    // A plain link's consumer has changed mode by now, so it never matches.
+    // A source whose PCOUT a plain link already took is in pcout_in_use.
+    // `plain_chain_cells` holds the cells on each plain chain, by its head.
+    std::vector<Pcin17Link> find_pcin17_links(RTLIL::Module *module, SigMap &sigmap, const dict<RTLIL::Cell *, int> &plain_chain_cells)
+    {
+        std::vector<RTLIL::Cell *> cells;
+        for (auto cell : module->cells())
+            if (emitted_this_run.count(cell))
+                cells.push_back(cell);
+
+        // Map P[17] to the cell that drives it.
+        dict<SigBit, RTLIL::Cell *> driver_of_p17;
+        for (auto cell : cells) {
+            SigSpec p = sigmap(cell->getPort(ID(P)));
+            if (GetSize(p) > 17 && p[17].wire != nullptr)
+                driver_of_p17[p[17]] = cell;
+        }
+
+        std::vector<Pcin17Link> candidates;
+        for (auto consumer : cells) {
+            const std::string &mode = mode_name_of.at(consumer);
+            if (!PCIN17_WORD.count(mode) || !consumer->hasPort(ID(C)))
+                continue;
+            SigSpec c = sigmap(consumer->getPort(ID(C)));
+            auto it = driver_of_p17.find(c[0]);
+            if (it == driver_of_p17.end())
+                continue;
+            RTLIL::Cell *source = it->second;
+            if (source == consumer) {
+                log_debug("  PCIN>>17 skipped %s.%s: source feeds its own PCIN\n", log_id(module), log_id(source));
+                continue;
+            }
+            if (source->hasPort(ID(PCIN)) && sigmap(source->getPort(ID(PCIN)))[0].wire != nullptr) {
+                log_debug("  PCIN>>17 skipped %s.%s -> %s: source already reads PCIN\n", log_id(module), log_id(source), log_id(consumer));
+                continue;
+            }
+            if (pcout_in_use.count(source)) {
+                log_debug("  PCIN>>17 skipped %s.%s -> %s: PCOUT already claimed\n", log_id(module), log_id(source), log_id(consumer));
+                continue;
+            }
+            if (consumer->getParam(ID(CREG)).as_int() != 0) {
+                if (verbose)
+                    log("  PCIN>>17 refused %s.%s -> %s: %s\n", log_id(module), log_id(source), log_id(consumer), CASCADE_REGISTERED);
+                continue;
+            }
+            SigSpec p = sigmap(source->getPort(ID(P)));
+            AlignedRead read = aligned_read(c, p.extract(17, GetSize(p) - 17));
+            // A zero-extended read stays refused at any width, so it is named before the width.
+            if (read.extension == Extension::ZERO) {
+                log_pcin17_refused(module, source, consumer, CASCADE_PCIN17_READ_UNSIGNED);
+                continue;
+            }
+            int shifted_range = pcin17_shifted_range(sigmap, source);
+            if (shifted_range > 0 && read.bits < shifted_range) {
+                if (verbose)
+                    log("  PCIN>>17 refused %s.%s -> %s: RTL sum too narrow (%d bits) for shifted P range (%d bits)\n", log_id(module),
+                        log_id(source), log_id(consumer), read.bits, shifted_range);
+                continue;
+            }
+            if (!is_pcin17_read(c, p)) {
+                log_pcin17_refused(module, source, consumer, CASCADE_PCIN17_READ_OTHER);
+                continue;
+            }
+            candidates.push_back({source, consumer, mode});
+        }
+        return pcin17_links_within_cap(module, break_pcin17_loops(module, candidates), plain_chain_cells);
+    }
+
+    void log_pcin17_refused(RTLIL::Module *module, RTLIL::Cell *source, RTLIL::Cell *consumer, const char *reason)
+    {
+        if (verbose)
+            log("  PCIN>>17 refused %s.%s -> %s: %s\n", log_id(module), log_id(source), log_id(consumer), reason);
+    }
+
+    // A loop of candidates loses one link, the one rule 2 picks for plain
+    // links. The cell it entered is then a head, so the cap walk reaches the
+    // rest.
+    std::vector<Pcin17Link> break_pcin17_loops(RTLIL::Module *module, const std::vector<Pcin17Link> &candidates)
+    {
+        pool<const Pcin17Link *> dropped;
+        // A loop with no register drops the link into the cell first in name order.
+        for (const Pcin17Link *link : links_that_break_loops(candidates)) {
+            dropped.insert(link);
+            if (verbose)
+                log("  PCIN>>17 refused %s.%s -> %s: %s\n", log_id(module), log_id(link->source), log_id(link->consumer), CASCADE_LOOP);
+        }
+        std::vector<Pcin17Link> kept;
+        for (const Pcin17Link &candidate : candidates)
+            if (!dropped.count(&candidate))
+                kept.push_back(candidate);
+        return kept;
+    }
+
+    // The cells on the longest column that starts at `cell`: through PCIN>>17
+    // candidates, and through the plain chain a cell heads. No loop is left.
+    static int column_length_from(RTLIL::Cell *cell, const std::vector<Pcin17Link> &candidates,
+                                  const dict<RTLIL::Cell *, std::vector<int>> &candidates_out_of, const dict<RTLIL::Cell *, int> &plain_chain_cells,
+                                  dict<RTLIL::Cell *, int> &length_of)
+    {
+        auto known = length_of.find(cell);
+        if (known != length_of.end())
+            return known->second;
+        auto plain = plain_chain_cells.find(cell);
+        int below = plain == plain_chain_cells.end() ? 0 : plain->second - 1;
+        auto out = candidates_out_of.find(cell);
+        if (out != candidates_out_of.end())
+            for (int i : out->second)
+                below = std::max(below, column_length_from(candidates[i].consumer, candidates, candidates_out_of, plain_chain_cells, length_of));
+        return length_of[cell] = below + 1;
+    }
+
+    // Rule 3's order for one source's candidates: the consumer whose column
+    // below is longest first, equal ones by name.
+    static std::vector<int> longest_column_first(std::vector<int> indexes, const std::vector<Pcin17Link> &candidates,
+                                                 const dict<RTLIL::Cell *, std::vector<int>> &candidates_out_of,
+                                                 const dict<RTLIL::Cell *, int> &plain_chain_cells, dict<RTLIL::Cell *, int> &length_of)
+    {
+        auto length = [&](int i) { return column_length_from(candidates[i].consumer, candidates, candidates_out_of, plain_chain_cells, length_of); };
+        std::sort(indexes.begin(), indexes.end(), [&](int a, int b) {
+            if (length(a) != length(b))
+                return length(a) > length(b);
+            return name_sorts_first(candidates[a].consumer, candidates[b].consumer);
+        });
+        return indexes;
+    }
+
+    // Down each chain from its head. A source's PCOUT goes to the first of its
+    // candidates in rule 3's order that fits the cap, and is claimed only then. A candidate that
+    // would make the column longer than the cap stays on C, and the count
+    // starts again below it. A plain chain the consumer already heads is in the
+    // same column. No loop is left, so every candidate is below a head.
+    std::vector<Pcin17Link> pcin17_links_within_cap(RTLIL::Module *module, const std::vector<Pcin17Link> &candidates,
+                                                    const dict<RTLIL::Cell *, int> &plain_chain_cells)
+    {
+        int cap = std::max(chain_max, 2);
+        dict<RTLIL::Cell *, std::vector<int>> candidates_out_of;
+        pool<RTLIL::Cell *> consumers;
+        for (int i = 0; i < GetSize(candidates); i++) {
+            candidates_out_of[candidates[i].source].push_back(i);
+            consumers.insert(candidates[i].consumer);
+        }
+        std::vector<bool> kept(candidates.size(), false);
+        // A cell to walk down from, and how many cells its column holds down to it.
+        std::vector<std::pair<RTLIL::Cell *, int>> to_walk;
+        pool<RTLIL::Cell *> heads;
+        for (auto &candidate : candidates)
+            if (!consumers.count(candidate.source) && heads.insert(candidate.source).second)
+                to_walk.push_back({candidate.source, 1});
+        dict<RTLIL::Cell *, int> length_of;
+        // A consumer reads one source, so each cell is walked once.
+        while (!to_walk.empty()) {
+            RTLIL::Cell *source = to_walk.back().first;
+            int depth = to_walk.back().second;
+            to_walk.pop_back();
+            auto out = candidates_out_of.find(source);
+            if (out == candidates_out_of.end())
+                continue;
+            for (int i : longest_column_first(out->second, candidates, candidates_out_of, plain_chain_cells, length_of)) {
+                const Pcin17Link &candidate = candidates[i];
+                auto plain = plain_chain_cells.find(candidate.consumer);
+                int plain_cells_below = plain == plain_chain_cells.end() ? 0 : plain->second - 1;
+                if (pcout_in_use.count(source)) {
+                    log_debug("  PCIN>>17 skipped %s.%s -> %s: PCOUT already claimed\n", log_id(module), log_id(source), log_id(candidate.consumer));
+                    to_walk.push_back({candidate.consumer, 1});
+                } else if (depth + 1 + plain_cells_below > cap) {
+                    log_debug("  PCIN>>17 skipped %s.%s -> %s: chain would exceed %d cells\n", log_id(module), log_id(source),
+                              log_id(candidate.consumer), cap);
+                    to_walk.push_back({candidate.consumer, 1});
+                } else {
+                    pcout_in_use.insert(source);
+                    kept[i] = true;
+                    to_walk.push_back({candidate.consumer, depth + 1});
+                }
+            }
+        }
+        std::vector<Pcin17Link> links;
+        for (int i = 0; i < GetSize(candidates); i++)
+            if (kept[i])
+                links.push_back(candidates[i]);
+        return links;
+    }
+
+    // The bits the source's P range needs above bit 17: the head bound
+    // drop_narrow_links() uses, less the shift.
+    int pcin17_shifted_range(SigMap &sigmap, RTLIL::Cell *source)
+    {
+        int need = p_range_is_full_port(source, nullptr, false) ? DSPV4_P_WIDTH : bits_for(p_range(sigmap, source, nullptr, 0));
+        return need > 17 ? need - 17 : 0;
+    }
+
+    // Connect source PCOUT to consumer PCIN, disconnect C, and change the word
+    // to MULT_ADD_PCIN17 so the hardware uses the shifted path.
+    void make_pcin17_link(RTLIL::Module *module, const Pcin17Link &link)
+    {
+        RTLIL::Wire *wire = module->addWire(NEW_ID, DSPV4_P_WIDTH);
+        link.source->setPort(ID(PCOUT), wire);
+        link.consumer->setPort(ID(PCIN), wire);
+        link.consumer->unsetPort(ID(C));
+        change_mode(link.consumer, PCIN17_WORD.at(link.consumer_mode));
+    }
+
     // Why operand-register absorption stalled, tallied over the whole run and
     // reported at the end. Without this the only symptom is flops left in
     // fabric, with nothing in the log to say which guard refused them.
@@ -3035,6 +4442,28 @@ struct QlDspV4Pass : public Pass {
     // cannot tell MULT_ACC_C from MULT_ADD_C with the outer add left in fabric,
     // so the mode name is the only record of which way the pass actually went.
     dict<std::string, int> mode_count;
+    // The cells this pass call made, the width of the RTL wire each one's P
+    // drives, and the mode each one is in now. Kept in memory, not as an
+    // attribute, so no netlist changes.
+    pool<RTLIL::Cell *> emitted_this_run;
+    dict<RTLIL::Cell *, int> result_bits_of;
+    dict<RTLIL::Cell *, std::string> mode_name_of;
+    // Links the finder dropped itself, each with its reason.
+    std::vector<std::pair<CascadeLink, std::string>> finder_refused;
+    // Links the rules dropped, counted by reason.
+    dict<std::string, int> cascade_stall;
+    // Grouping-1 folds given up while the plain link stays, counted by reason.
+    // Not refused links, so not in cascade_stall.
+    dict<std::string, int> grouping_declined;
+    // Step 0: link registers moved into a source's P bank, and the reasons the
+    // others stayed, one count per link.
+    int registers_moved = 0;
+    dict<std::string, int> register_not_moved;
+    // The links made and the chains they form, summed over this call's modules,
+    // and the cells in the longest of those chains.
+    int links_made = 0;
+    int chains_made = 0;
+    int longest_chain = 0;
     // A walk that runs out of registers has not refused anything, so it is
     // counted apart from absorb_stall -- see WALK_END.
     int absorb_end_none = 0;
@@ -3110,6 +4539,10 @@ struct QlDspV4Pass : public Pass {
     std::vector<RTLIL::Cell *> pending_removal;
 
     bool verbose = false;
+    int chain_max = 0;
+    bool pcin17 = true;
+    int pcin17_links_made = 0;
+    pool<RTLIL::Cell *> pcout_in_use;
     bool owner_names = false;
     int left_soft = 0;
     int absorbed_regs = 0;
@@ -3437,5 +4870,111 @@ struct QlDsp4ExplainPass : public Pass {
         }
     }
 } QlDsp4ExplainPass;
+
+// ============================================================================
+// ql_dsp4_chain_report -- the longest PCOUT -> PCIN chain of QL_DSP4 cells.
+// The cells of one chain must sit in one DSP column, so the device needs a
+// column at least that tall.
+// ============================================================================
+
+struct Dsp4ChainSummary {
+    int links = 0;
+    int chains = 0;
+    int longest = 0;
+};
+
+// For each QL_DSP4 whose PCIN reads another QL_DSP4's PCOUT: that other cell.
+static dict<RTLIL::Cell *, RTLIL::Cell *> dsp4_pcin_sources(RTLIL::Module *module)
+{
+    SigMap sigmap(module);
+    dict<RTLIL::SigBit, RTLIL::Cell *> pcout_driver;
+    for (auto cell : module->cells())
+        if (cell->type == ID(QL_DSP4) && cell->hasPort(ID(PCOUT)))
+            for (auto bit : sigmap(cell->getPort(ID(PCOUT))))
+                if (bit.wire != nullptr)
+                    pcout_driver[bit] = cell;
+
+    dict<RTLIL::Cell *, RTLIL::Cell *> source_of;
+    for (auto cell : module->cells()) {
+        if (cell->type != ID(QL_DSP4) || !cell->hasPort(ID(PCIN)))
+            continue;
+        for (auto bit : sigmap(cell->getPort(ID(PCIN)))) {
+            if (pcout_driver.count(bit)) {
+                source_of[cell] = pcout_driver.at(bit);
+                break;
+            }
+        }
+    }
+    return source_of;
+}
+
+// Cells from the chain head down to `last`, or 0 when the links form a loop.
+static int dsp4_chain_length(RTLIL::Cell *last, const dict<RTLIL::Cell *, RTLIL::Cell *> &source_of)
+{
+    int length = 1;
+    for (RTLIL::Cell *cell = last; source_of.count(cell); cell = source_of.at(cell))
+        if (++length > GetSize(source_of) + 1)
+            return 0;
+    return length;
+}
+
+static void dsp4_add_module_chains(RTLIL::Module *module, Dsp4ChainSummary &summary)
+{
+    dict<RTLIL::Cell *, RTLIL::Cell *> source_of = dsp4_pcin_sources(module);
+    pool<RTLIL::Cell *> feeds_another;
+    for (auto &link : source_of)
+        feeds_another.insert(link.second);
+
+    summary.links += GetSize(source_of);
+    for (auto &link : source_of) {
+        RTLIL::Cell *consumer = link.first;
+        int length = dsp4_chain_length(consumer, source_of);
+        if (length == 0) {
+            log_warning("ql_dsp4_chain_report: %s.%s is in or fed from a PCIN loop; not counted.\n", log_id(module), log_id(consumer));
+            continue;
+        }
+        if (feeds_another.count(consumer))
+            continue;
+        summary.chains++;
+        summary.longest = std::max(summary.longest, length);
+        log_debug("  chain of %d ending at %s.%s\n", length, log_id(module), log_id(consumer));
+    }
+}
+
+struct QlDsp4ChainReportPass : public Pass {
+    QlDsp4ChainReportPass() : Pass("ql_dsp4_chain_report", "report the longest QL_DSP4 PCIN chain") {}
+
+    void help() override
+    {
+        log("\n");
+        log("    ql_dsp4_chain_report [selection]\n");
+        log("\n");
+        log("Report how many QL_DSP4 cells the longest PCIN chain holds. A PCIN\n");
+        log("chain follows PCOUT to PCIN wires only. One chain needs one DSP column\n");
+        log("at least that tall. The count is taken from the wires alone, so it\n");
+        log("covers every producer of QL_DSP4 cells.\n");
+        log("\n");
+        log("0 means no cascade link. It is not a column height: a lone DSP that\n");
+        log("is linked to nothing gives 0. The two slices of a ql_dsp4_macc100 are\n");
+        log("joined on CCOUT/CCIN and SIGNCOUT/SIGNCIN, not PCIN, and count as 0.\n");
+        log("\n");
+        log("Only the module selection is honoured: a selected module is reported\n");
+        log("whole, whichever of its cells are selected.\n");
+        log("\n");
+    }
+
+    void execute(std::vector<std::string> args, RTLIL::Design *design) override
+    {
+        log_header(design, "Executing QL_DSP4_CHAIN_REPORT pass.\n");
+        extra_args(args, 1, design);
+
+        Dsp4ChainSummary summary;
+        for (auto module : design->selected_modules())
+            dsp4_add_module_chains(module, summary);
+
+        log("ql_dsp4_chain_report: longest DSP chain %d (%d link(s) in %d chain(s))\n", summary.longest, summary.links, summary.chains);
+    }
+
+} QlDsp4ChainReportPass;
 
 PRIVATE_NAMESPACE_END
