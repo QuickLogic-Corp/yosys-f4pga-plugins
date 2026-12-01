@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <ctime>
 #include <fstream>
 #include <functional>
 #include <sstream>
@@ -296,7 +297,8 @@ struct Records {
         const std::string stamp = module->get_string_attribute(kRecordsAttr);
         if (stamp.empty()) {
             records = Records();
-            records.stamp = stringf("%d", ++generation);
+            // Unique across processes: a design saved by write_rtlil must not match another run's records.
+            records.stamp = stringf("%u-%lld-%d", get_process_id(), (long long)time(nullptr), ++generation);
         } else if (stamp != records.stamp) {
             log_error("ql_fp_owner: %s holds owner records this run does not have; run synth_quicklogic -owner_table again\n", log_id(module->name));
         }
