@@ -300,7 +300,8 @@ struct Records {
             // Unique across processes: a design saved by write_rtlil must not match another run's records.
             records.stamp = stringf("%u-%lld-%d", get_process_id(), (long long)time(nullptr), ++generation);
         } else if (stamp != records.stamp) {
-            log_error("ql_fp_owner: %s holds owner records this run does not have; rerun synthesis with -owner_table from the start\n", log_id(module->name));
+            log_error("ql_fp_owner: %s holds owner records this run does not have; rerun synthesis with -owner_table from the start\n",
+                      log_id(module->name));
         }
         return records;
     }
