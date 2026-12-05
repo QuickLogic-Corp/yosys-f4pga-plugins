@@ -1748,9 +1748,8 @@ struct SynthQuickLogicPass : public ScriptPass {
                 }
                 if (help_mode || (!rel_flow && owner_names()))
                     run("ql_fp_owner -guard", "(if -owner_table, unless -rel_ip_blif)");
-                run(stringf("write_blif %s %s", blif_flags, help_mode ? "<file-name>" : blif_file.c_str()),
-                    "(-cname -iname if -owner_table; -attr -iattr -blackbox instead with -rel_ip_blif)");
                 if (dspv4 && !help_mode && !blif_file.empty()) {
+                    run(stringf("write_blif %s %s", blif_flags, blif_file.c_str())); // first write: only feeds the round-trip below
                     // ---------------------------------------------------------------
                     // DSP-V4 BLIF buffer cleanup (round-trip).
                     //
@@ -1783,13 +1782,16 @@ struct SynthQuickLogicPass : public ScriptPass {
                     // real in-memory netlist (needed by any later -edif/-verilog output
                     // label) is left completely untouched.
                     // ---------------------------------------------------------------
-                    run("design -push");                                             // save the real design, start a scratch one
-                    run("read_blif " + blif_file);                                   // reload our BLIF: aliases -> identity $lut cells
-                    run("opt_expr");                                                 // collapse the identity $luts to connections
-                    run("opt_clean -purge");                                         // merge toward the output-port names (drops buffers)
-                    run(stringf("write_blif %s %s", blif_flags, blif_file.c_str())); // rewrite the buffer-free BLIF (same flags as the first write)
-                    run("design -pop");                                              // restore the real design untouched
+                    run("design -push");           // save the real design, start a scratch one
+                    run("read_blif " + blif_file); // reload our BLIF: aliases -> identity $lut cells
+                    run("opt_expr");               // collapse the identity $luts to connections
+                    run("opt_clean -purge");       // merge toward the output-port names (drops buffers)
                 }
+                run("opt_lut_dedup"); // the merges above can leave one LUT reading a net twice; VPR rejects that
+                run(stringf("write_blif %s %s", blif_flags, help_mode ? "<file-name>" : blif_file.c_str()),
+                    "(-cname -iname if -owner_table; -attr -iattr -blackbox instead with -rel_ip_blif)");
+                if (dspv4 && !help_mode && !blif_file.empty())
+                    run("design -pop"); // restore the real design untouched
                 if (!help_mode && rel_flow)
                     run("design -pop"); // discard the scratch copy
                 if (help_mode || !owner_table.empty())
