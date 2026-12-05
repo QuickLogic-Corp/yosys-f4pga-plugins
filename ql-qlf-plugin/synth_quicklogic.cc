@@ -1782,10 +1782,10 @@ struct SynthQuickLogicPass : public ScriptPass {
                     // real in-memory netlist (needed by any later -edif/-verilog output
                     // label) is left completely untouched.
                     // ---------------------------------------------------------------
-                    run("design -push");                                             // save the real design, start a scratch one
-                    run("read_blif " + blif_file);                                   // reload our BLIF: aliases -> identity $lut cells
-                    run("opt_expr");                                                 // collapse the identity $luts to connections
-                    run("opt_clean -purge");                                         // merge toward the output-port names (drops buffers)
+                    run("design -push");           // save the real design, start a scratch one
+                    run("read_blif " + blif_file); // reload our BLIF: aliases -> identity $lut cells
+                    run("opt_expr");               // collapse the identity $luts to connections
+                    run("opt_clean -purge");       // merge toward the output-port names (drops buffers)
                 }
                 run("opt_lut_dedup"); // the merges above can leave one LUT reading a net twice; VPR rejects that
                 run(stringf("write_blif %s %s", blif_flags, help_mode ? "<file-name>" : blif_file.c_str()),
