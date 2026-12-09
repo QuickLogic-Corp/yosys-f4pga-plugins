@@ -133,6 +133,11 @@ struct SynthQuickLogicPass : public ScriptPass {
         log("        the front end named in the owner table: yosys (default), verific or\n");
         log("        synplify (the default with -synplify). Needs -owner_table.\n");
         log("\n");
+        log("    -owner_cut\n");
+        log("        map LUTs within each RTL instance: no LUT holds the logic of two\n");
+        log("        instances, so each gets its real owner in the owner table. May cost\n");
+        log("        LUTs. Needs -owner_table.\n");
+        log("\n");
         log("    -no_iname\n");
         log("        write .cname for .subckt cells only (flip-flops, BRAMs, DSPs), not for\n");
         log("        LUTs, so VPR names each LUT after its output net. LUT names in the owner\n");
@@ -289,6 +294,7 @@ struct SynthQuickLogicPass : public ScriptPass {
     std::vector<std::string> rel_ip_blif_files;
     std::string owner_table, owner_front_end;
     bool no_iname;
+    bool owner_cut;
 
     // Everything the owner table needs that changes the netlist or its names is tied to
     // -owner_table. Without it, synthesis matches the flow from before the owner table.
@@ -350,6 +356,7 @@ struct SynthQuickLogicPass : public ScriptPass {
         owner_table = "";
         owner_front_end = "";
         no_iname = false;
+        owner_cut = false;
     }
 
     pool<RTLIL::Wire *> find_clock_wires(RTLIL::Module *mod)
@@ -487,6 +494,7 @@ struct SynthQuickLogicPass : public ScriptPass {
           {"-keep_syn_preserve", &keepSynPreserve, true},
           {"-no_keep_syn_preserve", &keepSynPreserve, false},
           {"-no_iname", &no_iname, true},
+          {"-owner_cut", &owner_cut, true},
         };
 
         size_t argidx;
@@ -601,6 +609,8 @@ struct SynthQuickLogicPass : public ScriptPass {
             log_cmd_error("-owner_table needs -blif: the table describes the BLIF\n");
         if (owner_table.empty() && no_iname)
             log_cmd_error("-no_iname needs -owner_table: without it the BLIF has no .cname lines\n");
+        if (owner_table.empty() && owner_cut)
+            log_cmd_error("-owner_cut needs -owner_table: it cuts between the owners the table records\n");
         if (owner_table.empty() && !owner_front_end.empty())
             log_cmd_error("-owner_front_end needs -owner_table: it names the front end in the table\n");
         if (owner_front_end.empty())
@@ -1503,6 +1513,8 @@ struct SynthQuickLogicPass : public ScriptPass {
         }
 
         if (check_label("map_luts")) {
+            if (help_mode || owner_cut)
+                run("ql_fp_owner -cut", "(if -owner_cut)");
             // if (!synplify) {
             if (help_mode || abcOpt) {
                 if (help_mode || family == "qlf_k6n10" || family == "qlf_k6n10f") {
@@ -1622,6 +1634,8 @@ struct SynthQuickLogicPass : public ScriptPass {
             if (!noOpt) {
                 run("opt_lut");
             }
+            if (help_mode || owner_cut)
+                run("ql_fp_owner -uncut", "(if -owner_cut)");
             //}
         }
 

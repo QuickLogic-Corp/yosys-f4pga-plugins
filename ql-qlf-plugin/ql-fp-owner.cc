@@ -259,6 +259,8 @@ struct Records {
     dict<std::string, int> wire_ids;
     dict<std::pair<int, int>, int> bits;
     dict<std::string, int> names;
+    // The owners of the block each -cut barrier cuts from, by barrier name.
+    dict<std::string, std::string> cuts;
     std::string stamp;
 
     int intern(const Owner &owner)
@@ -498,6 +500,84 @@ struct OwnerWorker {
             set_owner(it.first, {it.second.first}, it.second.second);
             counts[it.second.second]++;
         }
+    }
+
+    // A $barrier where a block reads another block's net, so LUT mapping cannot put the logic
+    // of two blocks in one LUT, and each LUT output stays a net with a recorded owner.
+    int cut()
+    {
+        dict<RTLIL::Cell *, std::string> owner_of;
+        for (auto cell : module->cells()) {
+            Owner owner;
+            if (has_owner(cell))
+                owner_of[cell] = cell->get_string_attribute(kOwnerAttr);
+            else if (recorded_owner(cell, owner))
+                owner_of[cell] = encode_owners({owner});
+        }
+        dict<RTLIL::Cell *, pool<RTLIL::SigBit>> to_cut;
+        for (auto &it : readers) {
+            auto drv = driver.find(it.first);
+            if (drv == driver.end() || drv->second->type == ID($barrier) || !owner_of.count(drv->second))
+                continue;
+            for (auto reader : it.second) {
+                auto r = owner_of.find(reader);
+                if (r != owner_of.end() && r->second != owner_of.at(drv->second))
+                    to_cut[reader].insert(it.first);
+            }
+        }
+        dict<RTLIL::SigBit, RTLIL::SigBit> cut_bit;
+        for (auto &it : to_cut) {
+            RTLIL::Cell *reader = it.first;
+            for (auto &conn : dict<RTLIL::IdString, RTLIL::SigSpec>(reader->connections())) {
+                if (reader->output(conn.first))
+                    continue;
+                RTLIL::SigSpec sig = conn.second;
+                for (auto &bit : sig) {
+                    RTLIL::SigBit mapped = sigmap(bit);
+                    if (!it.second.count(mapped))
+                        continue;
+                    if (!cut_bit.count(mapped)) {
+                        RTLIL::Wire *wire = module->addWire(NEW_ID);
+                        RTLIL::Cell *barrier = module->addBarrier(NEW_ID, mapped, wire);
+                        records.cuts[barrier->name.str()] = owner_of.at(driver.at(mapped));
+                        cut_bit[mapped] = wire;
+                    }
+                    bit = cut_bit.at(mapped);
+                }
+                reader->setPort(conn.first, sig);
+            }
+        }
+        return GetSize(cut_bit);
+    }
+
+    // Removes the barriers -cut added. LUT mapping may have renamed the net a barrier reads,
+    // so its new driver takes the owners recorded for the barrier. abc9 rebuilds each barrier
+    // as <name>.bit[0].b, so a name is matched by its prefixes too.
+    int uncut()
+    {
+        std::vector<std::pair<RTLIL::Cell *, std::string>> barriers;
+        for (auto cell : module->cells()) {
+            if (cell->type != ID($barrier))
+                continue;
+            std::string name = cell->name.str();
+            for (size_t dot = name.size(); dot != std::string::npos && dot > 0; dot = name.rfind('.', dot - 1)) {
+                auto it = records.cuts.find(name.substr(0, dot));
+                if (it != records.cuts.end()) {
+                    barriers.push_back({cell, it->second});
+                    break;
+                }
+            }
+        }
+        for (auto &it : barriers) {
+            RTLIL::Cell *barrier = it.first;
+            RTLIL::SigSpec a = barrier->getPort(ID::A);
+            auto drv = driver.find(sigmap(a[0]));
+            if (drv != driver.end() && drv->second->type != ID($barrier) && !has_owner(drv->second))
+                set_owner(drv->second, decode_owners(it.second), "recorded");
+            module->connect(barrier->getPort(ID::Y), a);
+            module->remove(barrier);
+        }
+        return GetSize(barriers);
     }
 
     // Owners right after flatten, and what each driven bit and cell name was owned by then.
@@ -912,7 +992,7 @@ struct QlFpOwnerPass : public Pass {
     {
         //   |---v---|---v---|---v---|---v---|---v---|---v---|---v---|---v---|---v---|---v---|
         log("\n");
-        log("    ql_fp_owner -tree | -record | -assign | -guard\n");
+        log("    ql_fp_owner -tree | -record | -cut | -uncut | -assign | -guard\n");
         log("    ql_fp_owner -write <table> -blif <file> [-front_end <name>]\n");
         log("\n");
         log("Decides which RTL instance owns each atom of the netlist, by one rule, and writes\n");
@@ -928,6 +1008,14 @@ struct QlFpOwnerPass : public Pass {
         log("        that rename or replace cells cannot lose it. May run again later, before\n");
         log("        a pass that replaces owned cells; existing records are kept, and a cell\n");
         log("        nothing records is left for -assign.\n");
+        log("\n");
+        log("    -cut\n");
+        log("        before LUT mapping: puts a $barrier cell on each net that a block reads\n");
+        log("        from another block, so no LUT mixes the logic of two blocks.\n");
+        log("\n");
+        log("    -uncut\n");
+        log("        after LUT mapping: removes those barriers, and gives the cell that drives\n");
+        log("        each one the owner of the block it was cut from.\n");
         log("\n");
         log("    -assign\n");
         log("        after abc, before autoname: gives each cell without an owner one, by\n");
@@ -964,7 +1052,8 @@ struct QlFpOwnerPass : public Pass {
         std::string mode, table_file, blif_file, front_end = "yosys";
         size_t argidx;
         for (argidx = 1; argidx < args.size(); argidx++) {
-            if (args[argidx] == "-tree" || args[argidx] == "-record" || args[argidx] == "-assign" || args[argidx] == "-guard") {
+            if (args[argidx] == "-tree" || args[argidx] == "-record" || args[argidx] == "-cut" || args[argidx] == "-uncut" ||
+                args[argidx] == "-assign" || args[argidx] == "-guard") {
                 mode = args[argidx];
             } else if (args[argidx] == "-write" && argidx + 1 < args.size()) {
                 mode = "-write";
@@ -979,7 +1068,7 @@ struct QlFpOwnerPass : public Pass {
         }
         extra_args(args, argidx, design);
         if (mode.empty())
-            log_cmd_error("ql_fp_owner: give one of -tree, -record, -assign, -guard, -write\n");
+            log_cmd_error("ql_fp_owner: give one of -tree, -record, -cut, -uncut, -assign, -guard, -write\n");
         if (mode == "-write" && blif_file.empty())
             log_cmd_error("ql_fp_owner -write needs -blif <file>\n");
 
@@ -991,6 +1080,10 @@ struct QlFpOwnerPass : public Pass {
             record_tree(design, top);
         } else if (mode == "-record") {
             OwnerWorker(top, false).record();
+        } else if (mode == "-cut") {
+            log("%d net bit(s) cut\n", OwnerWorker(top, true).cut());
+        } else if (mode == "-uncut") {
+            log("%d barrier(s) removed\n", OwnerWorker(top, true).uncut());
         } else if (mode == "-assign") {
             dict<std::string, int> counts;
             OwnerWorker(top, true).assign(counts);
