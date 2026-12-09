@@ -36,7 +36,10 @@ proc rom_luts {blif} {
     return $luts
 }
 
-foreach {label options} {lut6_de {-no_abc9 -de delay} abc9 {}} {
+set cases {lut6 {-no_abc9} abc9 {}}
+# -de shells out to the de program, which CI runners and some installs lack.
+if {[auto_execok de] ne {}} { lappend cases lut6_de {-no_abc9 -de delay} }
+foreach {label options} $cases {
     design -reset
     read_verilog $::env(DESIGN_TOP).v
     $PASS_NAME -family qlf_k6n10f -top top {*}$options -blif fp_owner_new_lut.blif \
