@@ -22,6 +22,7 @@
 #include "kernel/rtlil.h"
 #include "kernel/sigtools.h"
 
+#include <algorithm>
 #include <set>
 
 USING_YOSYS_NAMESPACE
@@ -44,6 +45,45 @@ static void merge_owners(RTLIL::Cell *merged, RTLIL::Cell *bram1, RTLIL::Cell *b
     for (auto &owner : owners)
         joined += (&owner == &*owners.begin() ? "" : "\n") + owner;
     merged->set_string_attribute(ID(ql_owner), joined);
+}
+
+// Which halves share a BRAM must not follow cell order: an unrelated change reorders the cells and
+// moves Fmax. Pair the halves that are closest in the hierarchy instead, same clocks first.
+static std::string pairing_key(RTLIL::Cell *cell, const SigMap &sigmap, std::initializer_list<RTLIL::IdString> clocks)
+{
+    std::string key;
+    for (auto clock : clocks)
+        key += (cell->hasPort(clock) ? log_signal(sigmap(cell->getPort(clock))) : "") + std::string(" ");
+    // '\' and $flatten only tell private names from public ones; numbers are padded so [2] < [10].
+    std::string name = cell->name.str();
+    for (size_t i = name.rfind("$flatten", 0) == 0 ? 8 : 0, j; i < name.size(); i = j) {
+        for (j = i; j < name.size() && isdigit((unsigned char)name[j]);)
+            j++;
+        if (j > i)
+            key += std::string(j - i < 8 ? 8 - (j - i) : 0, '0') + name.substr(i, j - i);
+        else if (name[j++] != '\\')
+            key += name[i];
+    }
+    return key;
+}
+
+// Merges the two neighbours (in key order) with the longest common prefix, until fewer than two are
+// left. Taking the closest pair first keeps an odd-sized instance from shifting every later pair.
+template <typename Merge> static void merge_nearest(std::vector<std::pair<std::string, RTLIL::Cell *>> halves, Merge merge)
+{
+    std::stable_sort(halves.begin(), halves.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    auto common = [&](size_t i) {
+        const std::string &a = halves[i].first, &b = halves[i + 1].first;
+        return std::mismatch(a.begin(), a.end(), b.begin(), b.end()).first - a.begin();
+    };
+    while (halves.size() > 1) {
+        size_t best = 0;
+        for (size_t i = 1; i + 1 < halves.size(); i++)
+            if (common(i) > common(best))
+                best = i;
+        merge(halves[best].second, halves[best + 1].second);
+        halves.erase(halves.begin() + best, halves.begin() + best + 2);
+    }
 }
 
 // ============================================================================
@@ -170,10 +210,12 @@ struct QlSDPBramMergeWorker {
 
     void merge_bram_groups()
     {
+        SigMap sigmap(module);
         for (auto &it : mergeable_groups) {
-            while (it.second.size() > 1) {
-                merge_brams(it.second.pop(), it.second.pop());
-            }
+            std::vector<std::pair<std::string, RTLIL::Cell *>> halves;
+            for (RTLIL::Cell *cell : it.second)
+                halves.emplace_back(pairing_key(cell, sigmap, {ID(PORT_W_CLK), ID(PORT_R_CLK)}), cell);
+            merge_nearest(halves, [&](RTLIL::Cell *bram1, RTLIL::Cell *bram2) { merge_brams(bram1, bram2); });
         }
     }
 };
@@ -350,10 +392,12 @@ struct QlTDPBramMergeWorker {
 
     void merge_bram_groups()
     {
+        SigMap sigmap(module);
         for (auto &it : mergeable_groups) {
-            while (it.second.size() > 1) {
-                merge_brams(it.second.pop(), it.second.pop());
-            }
+            std::vector<std::pair<std::string, RTLIL::Cell *>> halves;
+            for (RTLIL::Cell *cell : it.second)
+                halves.emplace_back(pairing_key(cell, sigmap, {ID(PORT_A_CLK), ID(PORT_B_CLK)}), cell);
+            merge_nearest(halves, [&](RTLIL::Cell *bram1, RTLIL::Cell *bram2) { merge_brams(bram1, bram2); });
         }
     }
 };
