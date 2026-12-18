@@ -104,7 +104,7 @@ struct SynthQuickLogicPass : public ScriptPass {
     static constexpr int kMaxSmallMulWidth = 8;
     static constexpr int kDefaultCmp2lutWidth = 4;
     // Smallest drop in average path level for which the second DE run replaces the first.
-    // Measured on GF12: the designs that gained dropped by 20% or more, all others by under 5%.
+    // Measured on GF12: the designs that gained dropped by about 20% or more, all others by under 5%.
     static constexpr double kDeSecondRunMinDrop = 0.10;
     static constexpr int kMaxCarryMinWidth = 128;
 
