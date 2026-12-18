@@ -58,6 +58,24 @@ std::pair<int, int> extract_abc_metrics(const std::string &fname)
     return {-1, -1};
 }
 
+// Largest and average path level of DE's final result, from its own report in the abc log.
+std::pair<int, double> extract_de_levels(const std::string &fname)
+{
+    std::ifstream f(fname);
+    std::string line;
+    std::regex max_re(R"(Max Path lvl\s*=\s*([0-9]+))"), avg_re(R"(Avg Paths lvl\s*=\s*([0-9.]+))");
+    int max_lev = -1;
+    double avg_lev = -1;
+    std::smatch m;
+    while (std::getline(f, line)) {
+        if (std::regex_search(line, m, max_re))
+            max_lev = std::stoi(m[1].str());
+        else if (std::regex_search(line, m, avg_re))
+            avg_lev = std::stod(m[1].str());
+    }
+    return {max_lev, avg_lev};
+}
+
 bool check_equivalence(const std::string &fname)
 {
     std::ifstream f(fname);
@@ -217,6 +235,11 @@ struct SynthQuickLogicPass : public ScriptPass {
         log("        By default infer flip-flops with enable for architectures that\n");
         log("        support them. Specifying this switch infer flip-flops enable only if its greater than mince_num <number> value.\n");
         log("\n");
+        log("    -no_de_second_run\n");
+        log("        With -de delay, DE runs a second time with a bounded search, and that\n");
+        log("        result is used when its average path level is more than 10%% lower at\n");
+        log("        no higher maximum level. It can cost area. This switch turns it off.\n");
+        log("\n");
         log("    -ioff\n");
         log("        By default flip-flops in the IO is not used for the designs that\n");
         log("        are feasible. Specifying this will force synthesis to use IOFFs.\n");
@@ -280,6 +303,7 @@ struct SynthQuickLogicPass : public ScriptPass {
     bool bramTypes;
     bool abcOpt;
     bool abc9;
+    bool de_second_run;
     bool noffmap;
     bool nosdff;
     bool noffenable;
@@ -348,6 +372,7 @@ struct SynthQuickLogicPass : public ScriptPass {
         chain_max = "";
         nopcin17 = false;
         de = "";
+        de_second_run = true;
         carry_min_width = "";
         cmp2lut_width = std::to_string(kDefaultCmp2lutWidth);
         small_mul_width = std::to_string(kDefaultSmallMulWidth);
@@ -481,6 +506,7 @@ struct SynthQuickLogicPass : public ScriptPass {
           {"-bram_types", &bramTypes, true},
           {"-no_abc_opt", &abcOpt, false},
           {"-no_abc9", &abc9, false},
+          {"-no_de_second_run", &de_second_run, false},
           {"-no_ff_map", &noffmap, true},
           {"-nosdff", &nosdff, true},
           {"-no_ffenable", &noffenable, true},
@@ -1546,6 +1572,13 @@ struct SynthQuickLogicPass : public ScriptPass {
                                     run("tee -o abc_de.log abc -script +/quicklogic/abc_scripts/mde.scr", "(for qlf_k6n10, qlf_k6n10f)");
                                 run("design -save de");
                                 run("write_blif de.blif");
+                                // DE's default search minimises the largest level only and can leave most paths deep.
+                                const bool second_run = de == "delay" && de_second_run;
+                                if (second_run) {
+                                    run("design -load base");
+                                    run("tee -o abc_de2.log abc -script +/quicklogic/abc_scripts/dde2.scr", "(for qlf_k6n10, qlf_k6n10f)");
+                                    run("design -save de2");
+                                }
 
                                 if (!check_equivalence("abc_de.log")) {
                                     log("Networks are not Equivalent. Cannot use DE for this module.\n");
@@ -1556,8 +1589,18 @@ struct SynthQuickLogicPass : public ScriptPass {
                                     auto [de_nd, de_lev] = extract_abc_metrics("abc_de.log");
 
                                     if (de == "delay") {
+                                        std::string best = "de";
+                                        if (second_run && check_equivalence("abc_de2.log")) {
+                                            auto [max_lev, avg_lev] = extract_de_levels("abc_de.log");
+                                            auto [max_lev2, avg_lev2] = extract_de_levels("abc_de2.log");
+                                            if (max_lev2 >= 0 && max_lev2 <= max_lev && avg_lev2 >= 0 && avg_lev2 < 0.9 * avg_lev) {
+                                                log("DE: using the second run, average path level %.2f -> %.2f.\n", avg_lev, avg_lev2);
+                                                best = "de2";
+                                                de_lev = extract_abc_metrics("abc_de2.log").second;
+                                            }
+                                        }
                                         if (de_lev <= lut6_lev)
-                                            run("design -load de");
+                                            run("design -load " + best);
                                         else
                                             run("design -load lut6");
                                     } else if (de == "area") {
