@@ -24,6 +24,7 @@
 #include "ql-chain-max.h"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 
 USING_YOSYS_NAMESPACE
@@ -59,19 +60,21 @@ std::pair<int, int> extract_abc_metrics(const std::string &fname)
 }
 
 // Largest and average path level of a DE run, from the report DE prints into the abc log.
-// DE reports after each step: the last report is the result it wrote. {-1, -1} if there is none.
+// DE reports after each step: the last report is the result it wrote. {-1, -1} if there is none,
+// and an average of -1 if the last report is cut short.
 std::pair<int, double> extract_de_levels(const std::string &fname)
 {
     std::ifstream f(fname);
     std::string line;
-    std::regex max_re(R"(Max Path lvl\s*=\s*([0-9]+))"), avg_re(R"(Avg Paths lvl\s*=\s*([0-9.]+))");
+    std::regex max_re(R"(Max Path lvl\s*=\s*([0-9]+))"), avg_re(R"(Avg Paths lvl\s*=\s*([0-9]+(\.[0-9]+)?))");
     int max_lev = -1;
     double avg_lev = -1;
     std::smatch m;
     while (std::getline(f, line)) {
-        if (std::regex_search(line, m, max_re))
+        if (std::regex_search(line, m, max_re)) {
             max_lev = std::stoi(m[1].str());
-        else if (std::regex_search(line, m, avg_re))
+            avg_lev = -1;
+        } else if (std::regex_search(line, m, avg_re))
             avg_lev = std::stod(m[1].str());
     }
     return {max_lev, avg_lev};
@@ -240,9 +243,10 @@ struct SynthQuickLogicPass : public ScriptPass {
         log("        support them. Specifying this switch infer flip-flops enable only if its greater than mince_num <number> value.\n");
         log("\n");
         log("    -no_de_second_run\n");
-        log("        With -de delay, DE runs a second time with a bounded search, and that\n");
-        log("        result is used when its average path level is more than 10%% lower at\n");
-        log("        no higher maximum level. It can cost area. This switch turns it off.\n");
+        log("        With -de delay, DE runs a second time with search depth 15, and that\n");
+        log("        result is used when its average path level is more than %.0f%% lower at\n", 100 * kDeSecondRunMinDrop);
+        log("        no higher maximum level. It costs synthesis time and can cost area.\n");
+        log("        This switch turns it off.\n");
         log("\n");
         log("    -ioff\n");
         log("        By default flip-flops in the IO is not used for the designs that\n");
@@ -1576,10 +1580,15 @@ struct SynthQuickLogicPass : public ScriptPass {
                                     run("tee -o abc_de.log abc -script +/quicklogic/abc_scripts/mde.scr", "(for qlf_k6n10, qlf_k6n10f)");
                                 run("design -save de");
                                 run("write_blif de.blif");
-                                // DE in delay mode minimises the largest level only, so its default search can stop
-                                // with most paths deep. dde2.scr repeats it from the same netlist with a bounded search.
+                                // DE in delay mode minimises the largest level only, and the average level swings from
+                                // one search step to the next. Where the default search stops, most paths can be deep.
+                                // dde2.scr repeats DE from the same netlist with search depth 15, which stops elsewhere.
                                 const bool second_run = de == "delay" && de_second_run;
                                 if (second_run) {
+                                    // If DE fails here, abc reads the first result back: the second run stays optional.
+                                    std::error_code ignored;
+                                    std::filesystem::copy_file("de_netlist_output.blif", "de2_netlist_output.blif",
+                                                               std::filesystem::copy_options::overwrite_existing, ignored);
                                     run("design -load base");
                                     run("tee -o abc_de2.log abc -script +/quicklogic/abc_scripts/dde2.scr", "(for qlf_k6n10, qlf_k6n10f)");
                                     run("design -save de2");
@@ -1602,10 +1611,13 @@ struct SynthQuickLogicPass : public ScriptPass {
                                             auto [max_lev2, avg_lev2] = extract_de_levels("abc_de2.log");
                                             const bool reported = max_lev2 >= 0 && avg_lev2 >= 0;
                                             if (reported && max_lev2 <= max_lev && avg_lev2 < (1 - kDeSecondRunMinDrop) * avg_lev) {
-                                                log("DE: using the second run, average path level %.2f -> %.2f.\n", avg_lev, avg_lev2);
-                                                best = "de2";
-                                                // The LUT6 comparison below must see the result that is used.
-                                                de_lev = extract_abc_metrics("abc_de2.log").second;
+                                                // If the second result loses to LUT6 the first one still gets its chance.
+                                                const int de2_lev = extract_abc_metrics("abc_de2.log").second;
+                                                if (de2_lev <= lut6_lev) {
+                                                    log("DE: using the second run, average path level %.2f -> %.2f.\n", avg_lev, avg_lev2);
+                                                    best = "de2";
+                                                    de_lev = de2_lev;
+                                                }
                                             }
                                         }
                                         if (de_lev <= lut6_lev)
