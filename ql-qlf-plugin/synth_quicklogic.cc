@@ -58,7 +58,8 @@ std::pair<int, int> extract_abc_metrics(const std::string &fname)
     return {-1, -1};
 }
 
-// Largest and average path level of DE's final result, from its own report in the abc log.
+// Largest and average path level of a DE run, from the report DE prints into the abc log.
+// DE reports after each step: the last report is the result it wrote. {-1, -1} if there is none.
 std::pair<int, double> extract_de_levels(const std::string &fname)
 {
     std::ifstream f(fname);
@@ -99,6 +100,9 @@ struct SynthQuickLogicPass : public ScriptPass {
     static constexpr int kDefaultSmallMulWidth = 2;
     static constexpr int kMaxSmallMulWidth = 8;
     static constexpr int kDefaultCmp2lutWidth = 4;
+    // Smallest drop in average path level for which the second DE run replaces the first.
+    // Measured on GF12: the designs that gained dropped by 20% or more, all others by under 5%.
+    static constexpr double kDeSecondRunMinDrop = 0.10;
     static constexpr int kMaxCarryMinWidth = 128;
 
     SynthQuickLogicPass() : ScriptPass(STR(PASS_NAME), "Synthesis for QuickLogic FPGAs") {}
@@ -1572,7 +1576,8 @@ struct SynthQuickLogicPass : public ScriptPass {
                                     run("tee -o abc_de.log abc -script +/quicklogic/abc_scripts/mde.scr", "(for qlf_k6n10, qlf_k6n10f)");
                                 run("design -save de");
                                 run("write_blif de.blif");
-                                // DE's default search minimises the largest level only and can leave most paths deep.
+                                // DE in delay mode minimises the largest level only, so its default search can stop
+                                // with most paths deep. dde2.scr repeats it from the same netlist with a bounded search.
                                 const bool second_run = de == "delay" && de_second_run;
                                 if (second_run) {
                                     run("design -load base");
@@ -1589,13 +1594,17 @@ struct SynthQuickLogicPass : public ScriptPass {
                                     auto [de_nd, de_lev] = extract_abc_metrics("abc_de.log");
 
                                     if (de == "delay") {
+                                        // The second run must not raise the largest level, which is what
+                                        // delay mode is for, and must lower the average level clearly.
                                         std::string best = "de";
                                         if (second_run && check_equivalence("abc_de2.log")) {
                                             auto [max_lev, avg_lev] = extract_de_levels("abc_de.log");
                                             auto [max_lev2, avg_lev2] = extract_de_levels("abc_de2.log");
-                                            if (max_lev2 >= 0 && max_lev2 <= max_lev && avg_lev2 >= 0 && avg_lev2 < 0.9 * avg_lev) {
+                                            const bool reported = max_lev2 >= 0 && avg_lev2 >= 0;
+                                            if (reported && max_lev2 <= max_lev && avg_lev2 < (1 - kDeSecondRunMinDrop) * avg_lev) {
                                                 log("DE: using the second run, average path level %.2f -> %.2f.\n", avg_lev, avg_lev2);
                                                 best = "de2";
+                                                // The LUT6 comparison below must see the result that is used.
                                                 de_lev = extract_abc_metrics("abc_de2.log").second;
                                             }
                                         }
