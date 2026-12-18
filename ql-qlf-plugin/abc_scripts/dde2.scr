@@ -1,0 +1,22 @@
+echo ""
+echo "** Starting DE, second run"
+echo ""
+
+echo "write_blif de2_netlist_input.blif"
+write_blif de2_netlist_input.blif
+
+echo "!de de2_netlist_input.blif de2_netlist_output.blif 1 15 1 1 . 5"
+!de de2_netlist_input.blif de2_netlist_output.blif 1 15 1 1 . 5
+
+echo "read_blif de2_netlist_output.blif"
+read_blif de2_netlist_output.blif
+
+echo "print_stats"
+print_stats
+
+echo "cec de2_netlist_input.blif de2_netlist_output.blif"
+cec de2_netlist_input.blif de2_netlist_output.blif
+
+echo ""
+echo "** Finishing DE"
+echo ""

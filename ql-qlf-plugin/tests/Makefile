@@ -21,6 +21,7 @@ TESTS = \
 	shreg \
 	full_adder \
 	fp_owner \
+	bram_merge_order \
 	fp_owner_bram_merge \
 	fp_owner_clash \
 	fp_owner_dspv4 \

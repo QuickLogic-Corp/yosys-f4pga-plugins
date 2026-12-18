@@ -157,6 +157,8 @@ select -assert-none t:\$lut
 # (-synplify). Accepted, and the flow up to `prepare` runs.
 synth -de delay -run begin:prepare
 select -assert-count 1 t:\$mul
+synth -de delay -no_de_second_run -run begin:prepare
+select -assert-count 1 t:\$mul
 synth -no_tdpram -run begin:prepare
 select -assert-count 1 t:\$mul
 synth -synplify -run begin:prepare
