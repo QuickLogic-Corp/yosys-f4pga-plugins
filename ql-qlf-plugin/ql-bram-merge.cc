@@ -23,7 +23,10 @@
 #include "kernel/sigtools.h"
 
 #include <algorithm>
+#include <cctype>
+#include <queue>
 #include <set>
+#include <tuple>
 
 USING_YOSYS_NAMESPACE
 PRIVATE_NAMESPACE_BEGIN
@@ -49,6 +52,8 @@ static void merge_owners(RTLIL::Cell *merged, RTLIL::Cell *bram1, RTLIL::Cell *b
 
 // Which halves share a BRAM must not follow cell order: an unrelated change reorders the cells and
 // moves Fmax. Pair the halves that are closest in the hierarchy instead, same clocks first.
+// Which half becomes port set 1 follows the key too, so a mixed-width pair can come out as
+// A1_X9/A2_X18 or A1_X18/A2_X9; both exist in the architecture.
 static std::string pairing_key(RTLIL::Cell *cell, const SigMap &sigmap, std::initializer_list<RTLIL::IdString> clocks)
 {
     std::string key;
@@ -67,22 +72,44 @@ static std::string pairing_key(RTLIL::Cell *cell, const SigMap &sigmap, std::ini
     return key;
 }
 
-// Merges the two neighbours (in key order) with the longest common prefix, until fewer than two are
-// left. Taking the closest pair first keeps an odd-sized instance from shifting every later pair.
+// Merges the two neighbours (in key order) with the longest common prefix, the earlier pair on a
+// tie, until fewer than two are left. A half added to a scope still shifts that scope's later pairs.
 template <typename Merge> static void merge_nearest(std::vector<std::pair<std::string, RTLIL::Cell *>> halves, Merge merge)
 {
-    std::stable_sort(halves.begin(), halves.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
-    auto common = [&](size_t i) {
-        const std::string &a = halves[i].first, &b = halves[i + 1].first;
-        return std::mismatch(a.begin(), a.end(), b.begin(), b.end()).first - a.begin();
+    // Equal keys fall back to the full name, never to cell order.
+    std::sort(halves.begin(), halves.end(), [](const auto &a, const auto &b) {
+        return a.first != b.first ? a.first < b.first : a.second->name.str() < b.second->name.str();
+    });
+    const size_t count = halves.size();
+    std::vector<size_t> before(count), after(count);
+    std::vector<bool> done(count, false);
+    // (common prefix, count - left, right): the top is the closest pair, the earlier one on a tie.
+    std::priority_queue<std::tuple<size_t, size_t, size_t>> closest;
+    auto offer = [&](size_t left, size_t right) {
+        const std::string &a = halves[left].first, &b = halves[right].first;
+        closest.emplace(std::mismatch(a.begin(), a.end(), b.begin(), b.end()).first - a.begin(), count - left, right);
     };
-    while (halves.size() > 1) {
-        size_t best = 0;
-        for (size_t i = 1; i + 1 < halves.size(); i++)
-            if (common(i) > common(best))
-                best = i;
-        merge(halves[best].second, halves[best + 1].second);
-        halves.erase(halves.begin() + best, halves.begin() + best + 2);
+    for (size_t i = 0; i < count; i++) {
+        before[i] = i ? i - 1 : count;
+        after[i] = i + 1;
+        if (i + 1 < count)
+            offer(i, i + 1);
+    }
+    while (!closest.empty()) {
+        const size_t left = count - std::get<1>(closest.top()), right = std::get<2>(closest.top());
+        closest.pop();
+        // Stale: one of the two was merged since this pair was offered.
+        if (done[left] || done[right])
+            continue;
+        merge(halves[left].second, halves[right].second);
+        done[left] = done[right] = true;
+        const size_t outer_left = before[left], outer_right = after[right];
+        if (outer_left < count)
+            after[outer_left] = outer_right;
+        if (outer_right < count)
+            before[outer_right] = outer_left;
+        if (outer_left < count && outer_right < count)
+            offer(outer_left, outer_right);
     }
 }
 
