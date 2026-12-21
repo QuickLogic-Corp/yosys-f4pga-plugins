@@ -77,9 +77,8 @@ static std::string pairing_key(RTLIL::Cell *cell, const SigMap &sigmap, std::ini
 template <typename Merge> static void merge_nearest(std::vector<std::pair<std::string, RTLIL::Cell *>> halves, Merge merge)
 {
     // Equal keys fall back to the full name, never to cell order.
-    std::sort(halves.begin(), halves.end(), [](const auto &a, const auto &b) {
-        return a.first != b.first ? a.first < b.first : a.second->name.str() < b.second->name.str();
-    });
+    std::sort(halves.begin(), halves.end(),
+              [](const auto &a, const auto &b) { return a.first != b.first ? a.first < b.first : a.second->name.str() < b.second->name.str(); });
     const size_t count = halves.size();
     std::vector<size_t> before(count), after(count);
     std::vector<bool> done(count, false);
