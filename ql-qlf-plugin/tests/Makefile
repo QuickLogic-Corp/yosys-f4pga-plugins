@@ -29,6 +29,7 @@ TESTS = \
 	fp_owner_hdlname \
 	fp_owner_new_lut \
 	fp_owner_off \
+	fp_owner_passthrough \
 	fp_owner_rel_ip \
 	fp_owner_sweep \
 	fp_owner_synplify \

@@ -47,7 +47,8 @@ static void merge_owners(RTLIL::Cell *merged, RTLIL::Cell *bram1, RTLIL::Cell *b
     std::string joined;
     for (auto &owner : owners)
         joined += (&owner == &*owners.begin() ? "" : "\n") + owner;
-    merged->set_string_attribute(ID(ql_owner), joined);
+    // Not set_string_attribute: it erases an empty value, and the top's owner is empty.
+    merged->attributes[ID(ql_owner)] = RTLIL::Const(joined);
 }
 
 // Which halves share a BRAM must not follow cell order: an unrelated change reorders the cells and

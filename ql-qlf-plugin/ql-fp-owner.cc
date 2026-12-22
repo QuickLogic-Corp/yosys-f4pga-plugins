@@ -375,7 +375,8 @@ struct OwnerWorker {
 
     static void set_owner(RTLIL::Cell *cell, const Owners &owners, const char *rule)
     {
-        cell->set_string_attribute(kOwnerAttr, encode_owners(owners));
+        // Not set_string_attribute: it erases an empty value, and the top's owner is empty.
+        cell->attributes[kOwnerAttr] = RTLIL::Const(encode_owners(owners));
         cell->set_string_attribute(kRuleAttr, rule);
     }
 

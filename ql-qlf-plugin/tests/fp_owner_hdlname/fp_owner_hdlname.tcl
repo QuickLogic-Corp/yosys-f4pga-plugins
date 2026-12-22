@@ -37,8 +37,8 @@ write_rtlil fp_owner_hdlname.out.il
 set fh [open fp_owner_hdlname.out.il r]
 set out [read $fh]
 close $fh
-# The attributes written just before each cell. The top owner is the empty path, which
-# set_string_attribute stores as no \ql_owner at all.
+# The attributes written just before each cell. The top owner is the empty path, kept as
+# \ql_owner "" so later passes do not infer it again (aurora2#3065).
 proc attrs_of {cell} {
     global out
     if {![regexp -- "((?:  attribute \[^\n\]*\n)*)  cell \\\$lut \\\\$cell\n" $out -> attrs]} {
@@ -47,7 +47,7 @@ proc attrs_of {cell} {
     return $attrs
 }
 set e [attrs_of e]
-if {[string first {\ql_owner_rule "recorded"} $e] < 0 || [string first {\ql_owner "} $e] >= 0} {
+if {[string first {\ql_owner_rule "recorded"} $e] < 0 || [string first {\ql_owner ""} $e] < 0} {
     error "cell e: expected the top owner by recorded, got\n$e"
 }
 if {[string first {\ql_owner "u_a"} [attrs_of l]] < 0} { error "cell l: expected owner u_a" }
