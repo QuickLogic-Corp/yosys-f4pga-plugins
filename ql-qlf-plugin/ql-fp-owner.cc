@@ -46,6 +46,27 @@ static const char *const kRuleAttr = "\\ql_owner_rule";
 static const char *const kTreeAttr = "\\ql_fp_tree";
 static const char *const kRecordsAttr = "\\ql_fp_records";
 
+// The cells opt_merge can fold across blocks and that must then hold the owners of both.
+enum class MergeKind { kNone, kFlipFlop, kDsp };
+
+static MergeKind merge_kind(RTLIL::Cell *cell)
+{
+    if (cell->is_builtin_ff())
+        return MergeKind::kFlipFlop;
+    if (cell->type.in(ID($mul), ID($macc), ID($macc_v2)) || cell->type.begins_with("$__QL_MUL"))
+        return MergeKind::kDsp;
+    std::string type = cell->type.str();
+    std::transform(type.begin(), type.end(), type.begin(), ::tolower);
+    return type.find("dsp") != std::string::npos ? MergeKind::kDsp : MergeKind::kNone;
+}
+
+// A DSP also takes the owners of the flip-flops it absorbed; a flip-flop never takes a
+// multiplier's, which opt_expr can turn into a connection to it (x * 1).
+static bool merges_with(MergeKind kept, MergeKind recorded)
+{
+    return kept != MergeKind::kNone && (recorded == kept || recorded == MergeKind::kFlipFlop);
+}
+
 static std::vector<std::string> split(const std::string &text, char sep)
 {
     std::vector<std::string> parts;
@@ -258,11 +279,17 @@ struct Records {
     // alive, so after id_gc a new wire can take the index of a removed one.
     dict<std::string, int> wire_ids;
     dict<std::pair<int, int>, int> bits;
-    // The bits a flip-flop drove when recorded. opt_merge folds identical flip-flops of two
-    // blocks into one and drops the other's \ql_owner; its Q bits, now aliases of the kept
-    // cell's, still name that owner.
-    dict<std::pair<int, int>, int> ff_bits;
-    dict<std::string, int> names;
+    // The owners, with their kind, of the flip-flops and DSPs that drove each net when
+    // recorded; a node per net, joined like the nets. opt_merge folds identical cells of two
+    // blocks into one, connects the removed cell's output to the kept one's and drops its
+    // \ql_owner. MergeMonitor joins the two nets right there: opt_clean may delete every name
+    // the removed cell drove (a private D net) before the next ql_fp_owner call.
+    dict<std::pair<int, int>, int> merge_nodes;
+    std::vector<int> merge_parent;
+    std::vector<std::vector<std::pair<int, MergeKind>>> merge_owners;
+    // A cell opt_merge or a pass like it made of several blocks' logic has several owners, and
+    // a techmap child takes them all.
+    dict<std::string, std::vector<int>> names;
     // The owners of the block each -cut barrier cuts from, by barrier name.
     dict<std::string, std::string> cuts;
     std::string stamp;
@@ -275,23 +302,118 @@ struct Records {
         return it.first->second;
     }
 
-    void add_bit(const RTLIL::SigBit &bit, int owner_id, bool ff)
+    // The bits of one net: each with the owner of its driver if it has one, and the first one's
+    // merge node shared by the rest.
+    void add_net(const std::vector<RTLIL::SigBit> &net, const std::vector<int> &owner_ids, MergeKind kind)
     {
-        auto wire = wire_ids.insert(std::make_pair(bit.wire->name.str(), GetSize(wire_ids)));
-        const auto key = std::make_pair(wire.first->second, bit.offset);
-        bits.insert(std::make_pair(key, owner_id));
-        if (ff)
-            ff_bits.insert(std::make_pair(key, owner_id));
+        int node = -1;
+        for (auto &bit : net) {
+            auto wire = wire_ids.insert(std::make_pair(bit.wire->name.str(), GetSize(wire_ids)));
+            const auto key = std::make_pair(wire.first->second, bit.offset);
+            if (GetSize(owner_ids) == 1)
+                bits.insert(std::make_pair(key, owner_ids.front()));
+            if (kind == MergeKind::kNone)
+                continue;
+            auto it = merge_nodes.find(key);
+            if (it == merge_nodes.end()) {
+                if (node < 0)
+                    node = new_merge_node();
+                merge_nodes.insert(std::make_pair(key, node));
+            } else if (node < 0) {
+                node = it->second;
+            } else {
+                node = unite_nodes(node, it->second);
+            }
+        }
+        if (node < 0)
+            return;
+        auto &owners = merge_owners[merge_root(node)];
+        for (int id : owner_ids) {
+            const auto entry = std::make_pair(id, kind);
+            if (std::find(owners.begin(), owners.end(), entry) == owners.end())
+                owners.push_back(entry);
+        }
     }
 
-    int find_bit(const RTLIL::SigBit &bit, bool ff = false) const
+    int new_merge_node()
+    {
+        merge_parent.push_back(GetSize(merge_parent));
+        merge_owners.emplace_back();
+        return GetSize(merge_parent) - 1;
+    }
+
+    int merge_root(int node)
+    {
+        while (merge_parent[node] != node)
+            node = merge_parent[node] = merge_parent[merge_parent[node]];
+        return node;
+    }
+
+    int unite_nodes(int a, int b)
+    {
+        a = merge_root(a);
+        b = merge_root(b);
+        if (a == b)
+            return a;
+        if (GetSize(merge_owners[a]) < GetSize(merge_owners[b]))
+            std::swap(a, b);
+        for (auto &entry : merge_owners[b])
+            if (std::find(merge_owners[a].begin(), merge_owners[a].end(), entry) == merge_owners[a].end())
+                merge_owners[a].push_back(entry);
+        std::vector<std::pair<int, MergeKind>>().swap(merge_owners[b]);
+        merge_parent[b] = a;
+        return a;
+    }
+
+    int merge_node(const RTLIL::SigBit &bit) const
     {
         auto wire = wire_ids.find(bit.wire->name.str());
         if (wire == wire_ids.end())
             return -1;
-        const auto &table = ff ? ff_bits : bits;
-        auto it = table.find(std::make_pair(wire->second, bit.offset));
-        return it == table.end() ? -1 : it->second;
+        auto it = merge_nodes.find(std::make_pair(wire->second, bit.offset));
+        return it == merge_nodes.end() ? -1 : it->second;
+    }
+
+    // Joins the nets a connection makes one.
+    void unite(const RTLIL::SigSpec &lhs, const RTLIL::SigSpec &rhs)
+    {
+        if (merge_nodes.empty() || GetSize(lhs) != GetSize(rhs))
+            return;
+        for (int i = 0; i < GetSize(lhs); i++) {
+            const RTLIL::SigBit a = lhs[i], b = rhs[i];
+            if (a.wire == nullptr || b.wire == nullptr)
+                continue;
+            const int na = merge_node(a), nb = merge_node(b);
+            if (na < 0 && nb < 0)
+                continue;
+            const RTLIL::SigBit &unknown = na < 0 ? a : b;
+            if (na < 0 || nb < 0) {
+                auto wire = wire_ids.insert(std::make_pair(unknown.wire->name.str(), GetSize(wire_ids)));
+                merge_nodes.insert(std::make_pair(std::make_pair(wire.first->second, unknown.offset), na < 0 ? nb : na));
+            } else {
+                unite_nodes(na, nb);
+            }
+        }
+    }
+
+    int find_bit(const RTLIL::SigBit &bit) const
+    {
+        auto wire = wire_ids.find(bit.wire->name.str());
+        if (wire == wire_ids.end())
+            return -1;
+        auto it = bits.find(std::make_pair(wire->second, bit.offset));
+        return it == bits.end() ? -1 : it->second;
+    }
+
+    // The owners of the cells merged into a cell of this kind that drives this bit.
+    void merged_owners(const RTLIL::SigBit &bit, MergeKind kept, std::vector<int> &owner_ids)
+    {
+        const int node = merge_node(bit);
+        if (node < 0)
+            return;
+        for (auto &entry : merge_owners[merge_root(node)])
+            if (merges_with(kept, entry.second))
+                owner_ids.push_back(entry.first);
     }
 
     static Records &store()
@@ -341,6 +463,17 @@ struct Records {
     }
 };
 
+// On the top module from -record to -write.
+struct MergeMonitor : RTLIL::Monitor {
+    using RTLIL::Monitor::notify_connect;
+    void notify_connect(RTLIL::Module *, const RTLIL::SigSig &conn) override { Records::store().unite(conn.first, conn.second); }
+    void notify_connect(RTLIL::Module *, const std::vector<RTLIL::SigSig> &conns) override
+    {
+        for (auto &conn : conns)
+            Records::store().unite(conn.first, conn.second);
+    }
+} merge_monitor;
+
 struct OwnerWorker {
     RTLIL::Module *module;
     SigMap sigmap;
@@ -388,14 +521,14 @@ struct OwnerWorker {
     }
 
     // Steps 2 and 3 of the rule: what the cell itself, or its output, still says.
-    bool recorded_owner(RTLIL::Cell *cell, Owner &owner)
+    bool recorded_owner(RTLIL::Cell *cell, Owners &owners)
     {
         if (cell->has_attribute(ID::hdlname)) {
-            owner = hdlname_owner(cell->get_string_attribute(ID::hdlname));
+            owners = {hdlname_owner(cell->get_string_attribute(ID::hdlname))};
             return true;
         }
         if (cell->has_attribute(ID(scopename))) {
-            owner = decode_owner(cell->get_string_attribute(ID(scopename)));
+            owners = {decode_owner(cell->get_string_attribute(ID(scopename)))};
             return true;
         }
         // A techmap child is named after the cell it replaced: \P.child or $techmap\P.$child.
@@ -405,12 +538,17 @@ struct OwnerWorker {
         for (size_t dot = name.rfind('.'); dot != std::string::npos && dot > 0; dot = name.rfind('.', dot - 1)) {
             auto it = records.names.find(name.substr(0, dot));
             if (it != records.names.end()) {
-                owner = records.paths[it->second];
+                owners.clear();
+                for (int id : it->second)
+                    owners.push_back(records.paths[id]);
                 return true;
             }
         }
-        if (scope_from_flatten_name(cell->name.str(), owner))
+        Owner owner;
+        if (scope_from_flatten_name(cell->name.str(), owner)) {
+            owners = {owner};
             return true;
+        }
         for (auto &conn : cell->connections()) {
             if (!cell->output(conn.first))
                 continue;
@@ -423,7 +561,7 @@ struct OwnerWorker {
                 for (auto &alias : found->second) {
                     const int id = records.find_bit(alias);
                     if (id >= 0) {
-                        owner = records.paths[id];
+                        owners = {records.paths[id]};
                         return true;
                     }
                 }
@@ -432,11 +570,14 @@ struct OwnerWorker {
         return false;
     }
 
-    // Adds the owners of the flip-flops merged into this one. Only flip-flop bits count: a
+    // Adds the owners of the flip-flops or DSPs merged into this one. Only their bits count: a
     // pass that replaces other logic by a connection (opt_expr on x & 1) joins two cells that
     // were never one.
     bool join_merged(RTLIL::Cell *cell)
     {
+        const MergeKind kind = merge_kind(cell);
+        if (kind == MergeKind::kNone)
+            return false;
         Owners owners = owners_of(cell);
         const size_t before = GetSize(owners);
         for (auto &conn : cell->connections()) {
@@ -448,11 +589,12 @@ struct OwnerWorker {
                 auto found = aliases.find(bit);
                 if (found == aliases.end())
                     continue;
-                for (auto &alias : found->second) {
-                    const int id = records.find_bit(alias, true);
-                    if (id >= 0 && std::find(owners.begin(), owners.end(), records.paths[id]) == owners.end())
+                std::vector<int> owner_ids;
+                for (auto &alias : found->second)
+                    records.merged_owners(alias, kind, owner_ids);
+                for (int id : owner_ids)
+                    if (std::find(owners.begin(), owners.end(), records.paths[id]) == owners.end())
                         owners.push_back(records.paths[id]);
-                }
             }
         }
         if (GetSize(owners) == before)
@@ -511,11 +653,11 @@ struct OwnerWorker {
         pool<RTLIL::Cell *> decided;
         std::vector<RTLIL::Cell *> open;
         for (auto cell : module->cells()) {
-            Owner owner;
+            Owners owners;
             if (has_owner(cell)) {
                 decided.insert(cell);
-            } else if (recorded_owner(cell, owner)) {
-                set_owner(cell, {owner}, "recorded");
+            } else if (recorded_owner(cell, owners)) {
+                set_owner(cell, owners, "recorded");
                 decided.insert(cell);
                 counts["recorded"]++;
             } else {
@@ -548,11 +690,11 @@ struct OwnerWorker {
     {
         dict<RTLIL::Cell *, std::string> owner_of;
         for (auto cell : module->cells()) {
-            Owner owner;
+            Owners owners;
             if (has_owner(cell))
                 owner_of[cell] = cell->get_string_attribute(kOwnerAttr);
-            else if (recorded_owner(cell, owner))
-                owner_of[cell] = encode_owners({owner});
+            else if (recorded_owner(cell, owners))
+                owner_of[cell] = encode_owners(owners);
         }
         dict<RTLIL::Cell *, pool<RTLIL::SigBit>> to_cut;
         for (auto &it : readers) {
@@ -627,22 +769,24 @@ struct OwnerWorker {
         // nothing records is left for -assign to infer.
         const bool after_flatten = records.names.empty() && records.bits.empty();
         for (auto cell : module->cells()) {
-            Owner owner;
+            Owners owners;
             if (!has_owner(cell)) {
-                if (recorded_owner(cell, owner))
-                    set_owner(cell, {owner}, "recorded");
+                if (recorded_owner(cell, owners))
+                    set_owner(cell, owners, "recorded");
                 else if (after_flatten)
                     set_owner(cell, {Owner{}}, "recorded");
                 else
                     continue;
             }
             join_merged(cell);
-            Owners owners = owners_of(cell);
-            if (owners.size() != 1)
+            owners = owners_of(cell);
+            if (owners.empty())
                 continue;
-            const int id = records.intern(owners.front());
-            const bool ff = cell->is_builtin_ff();
-            records.names.insert(std::make_pair(cell->name.str(), id));
+            std::vector<int> ids;
+            for (auto &owner : owners)
+                ids.push_back(records.intern(owner));
+            const MergeKind kind = merge_kind(cell);
+            records.names.insert(std::make_pair(cell->name.str(), ids));
             for (auto &conn : cell->connections()) {
                 if (!cell->output(conn.first))
                     continue;
@@ -651,12 +795,12 @@ struct OwnerWorker {
                         continue;
                     auto found = aliases.find(bit);
                     if (found != aliases.end())
-                        for (auto &alias : found->second)
-                            records.add_bit(alias, id, ff);
+                        records.add_net(found->second, ids, kind);
                 }
             }
         }
         records.save(module);
+        module->monitors.insert(&merge_monitor);
     }
 };
 
@@ -1069,7 +1213,7 @@ struct QlFpOwnerPass : public Pass {
         log("                           common ancestor)\n");
         log("          inferred_fanin   the nearest owned cells driving it, the same way\n");
         log("          top              the top module\n");
-        log("        A flip-flop that opt_merge folded others into also gets their owners;\n");
+        log("        A flip-flop or DSP that opt_merge folded others into also gets their owners;\n");
         log("        -record adds them too.\n");
         log("\n");
         log("    -guard\n");
@@ -1143,6 +1287,7 @@ struct QlFpOwnerPass : public Pass {
                 cell->attributes.erase(kRuleAttr);
             }
             top->attributes.erase(kTreeAttr);
+            top->monitors.erase(&merge_monitor);
             Records::clear(top);
         }
     }
