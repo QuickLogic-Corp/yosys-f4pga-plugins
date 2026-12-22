@@ -22,6 +22,7 @@ TESTS = \
 	full_adder \
 	fp_owner \
 	fp_owner_bram_merge \
+	fp_owner_ff_merge \
 	fp_owner_clash \
 	fp_owner_dspv4 \
 	fp_owner_flat \

@@ -258,6 +258,10 @@ struct Records {
     // alive, so after id_gc a new wire can take the index of a removed one.
     dict<std::string, int> wire_ids;
     dict<std::pair<int, int>, int> bits;
+    // The bits a flip-flop drove when recorded. opt_merge folds identical flip-flops of two
+    // blocks into one and drops the other's \ql_owner; its Q bits, now aliases of the kept
+    // cell's, still name that owner.
+    dict<std::pair<int, int>, int> ff_bits;
     dict<std::string, int> names;
     // The owners of the block each -cut barrier cuts from, by barrier name.
     dict<std::string, std::string> cuts;
@@ -271,19 +275,23 @@ struct Records {
         return it.first->second;
     }
 
-    void add_bit(const RTLIL::SigBit &bit, int owner_id)
+    void add_bit(const RTLIL::SigBit &bit, int owner_id, bool ff)
     {
         auto wire = wire_ids.insert(std::make_pair(bit.wire->name.str(), GetSize(wire_ids)));
-        bits.insert(std::make_pair(std::make_pair(wire.first->second, bit.offset), owner_id));
+        const auto key = std::make_pair(wire.first->second, bit.offset);
+        bits.insert(std::make_pair(key, owner_id));
+        if (ff)
+            ff_bits.insert(std::make_pair(key, owner_id));
     }
 
-    int find_bit(const RTLIL::SigBit &bit) const
+    int find_bit(const RTLIL::SigBit &bit, bool ff = false) const
     {
         auto wire = wire_ids.find(bit.wire->name.str());
         if (wire == wire_ids.end())
             return -1;
-        auto it = bits.find(std::make_pair(wire->second, bit.offset));
-        return it == bits.end() ? -1 : it->second;
+        const auto &table = ff ? ff_bits : bits;
+        auto it = table.find(std::make_pair(wire->second, bit.offset));
+        return it == table.end() ? -1 : it->second;
     }
 
     static Records &store()
@@ -424,6 +432,35 @@ struct OwnerWorker {
         return false;
     }
 
+    // Adds the owners of the flip-flops merged into this one. Only flip-flop bits count: a
+    // pass that replaces other logic by a connection (opt_expr on x & 1) joins two cells that
+    // were never one.
+    bool join_merged(RTLIL::Cell *cell)
+    {
+        Owners owners = owners_of(cell);
+        const size_t before = GetSize(owners);
+        for (auto &conn : cell->connections()) {
+            if (!cell->output(conn.first))
+                continue;
+            for (auto bit : sigmap(conn.second)) {
+                if (bit.wire == nullptr)
+                    continue;
+                auto found = aliases.find(bit);
+                if (found == aliases.end())
+                    continue;
+                for (auto &alias : found->second) {
+                    const int id = records.find_bit(alias, true);
+                    if (id >= 0 && std::find(owners.begin(), owners.end(), records.paths[id]) == owners.end())
+                        owners.push_back(records.paths[id]);
+                }
+            }
+        }
+        if (GetSize(owners) == before)
+            return false;
+        set_owner(cell, owners, cell->get_string_attribute(kRuleAttr).c_str());
+        return true;
+    }
+
     // Steps 4 and 5: the owners nearest along the fanout (or fanin), as their deepest common
     // ancestor. Only owners decided by steps 1 to 3 count, so the order cells are visited in
     // cannot change the answer.
@@ -483,7 +520,10 @@ struct OwnerWorker {
                 counts["recorded"]++;
             } else {
                 open.push_back(cell);
+                continue;
             }
+            if (join_merged(cell))
+                counts["merged"]++;
         }
         std::sort(open.begin(), open.end(), [](RTLIL::Cell *a, RTLIL::Cell *b) { return a->name.str() < b->name.str(); });
         dict<RTLIL::Cell *, std::pair<Owner, const char *>> inferred;
@@ -596,10 +636,12 @@ struct OwnerWorker {
                 else
                     continue;
             }
+            join_merged(cell);
             Owners owners = owners_of(cell);
             if (owners.size() != 1)
                 continue;
             const int id = records.intern(owners.front());
+            const bool ff = cell->is_builtin_ff();
             records.names.insert(std::make_pair(cell->name.str(), id));
             for (auto &conn : cell->connections()) {
                 if (!cell->output(conn.first))
@@ -610,7 +652,7 @@ struct OwnerWorker {
                     auto found = aliases.find(bit);
                     if (found != aliases.end())
                         for (auto &alias : found->second)
-                            records.add_bit(alias, id);
+                            records.add_bit(alias, id, ff);
                 }
             }
         }
@@ -1027,6 +1069,8 @@ struct QlFpOwnerPass : public Pass {
         log("                           common ancestor)\n");
         log("          inferred_fanin   the nearest owned cells driving it, the same way\n");
         log("          top              the top module\n");
+        log("        A flip-flop that opt_merge folded others into also gets their owners;\n");
+        log("        -record adds them too.\n");
         log("\n");
         log("    -guard\n");
         log("        before the final write_blif: renames each cell whose BLIF name is also a\n");

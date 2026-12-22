@@ -22,7 +22,7 @@ endmodule
 // u_leaf drives the top port c: its LUT is named after the port, and must still be owned
 // by u_leaf. u_m0 and u_m1 compute the same function, so synthesis merges them into one
 // LUT, which must get exactly one of the two owners. u_s0 and u_s1 register the same value, so
-// synthesis shares one FF between them, which must get one owner too.
+// synthesis shares one FF between them, which must get both owners.
 module top (input clk, input [3:0] d, input s, input [1:0] a,
             output c, output [3:0] q, output y, output [1:0] g, output m0, output m1,
             input [8:0] ra, input [31:0] rw, output [31:0] rr, output s0, output s1);
