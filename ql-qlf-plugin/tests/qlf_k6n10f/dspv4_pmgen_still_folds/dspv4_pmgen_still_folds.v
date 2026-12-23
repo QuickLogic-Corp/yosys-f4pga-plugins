@@ -1,0 +1,44 @@
+// Shapes that sit next to a refusal and must still fold. The refusal tests for the checks being moved
+// from emit() into the pattern (ql-dspv4.pmg) assert what is NOT absorbed; this one asserts what is,
+// so a guard that is too strict shows up here. Every shape must stay green before and after each move.
+//
+//   two_stage  mul -> reg -> reg, same clock, power-up value 0 on both: M and P banks
+//   two_dsps   two multiplies, one output register each: neither register is claimed twice
+//   adder_m    mul -> reg -> add: an M register that is allowed in (power-up value 0)
+//   acc_50     a 50-bit accumulator: exactly the P port
+//   mul_50     a 32x18 multiply: a 50-bit product, exactly the P port
+module two_stage (input clk, input signed [15:0] a, b, output signed [31:0] p);
+  reg signed [31:0] r1 = 0;
+  reg signed [31:0] r2 = 0;
+  always @(posedge clk) begin
+    r1 <= a * b;
+    r2 <= r1;
+  end
+  assign p = r2;
+endmodule
+
+module two_dsps (input clk, input signed [15:0] a, b, c, d, output signed [31:0] p, q);
+  reg signed [31:0] rp, rq;
+  always @(posedge clk) begin
+    rp <= a * b;
+    rq <= c * d;
+  end
+  assign p = rp;
+  assign q = rq;
+endmodule
+
+module adder_m (input clk, input signed [15:0] a, b, input signed [33:0] c, output signed [34:0] p);
+  reg signed [31:0] m = 0;
+  always @(posedge clk) m <= a * b;
+  assign p = m + c;
+endmodule
+
+module acc_50 (input clk, input signed [15:0] a, b, output signed [49:0] p);
+  reg signed [49:0] acc;
+  always @(posedge clk) acc <= acc + a * b;
+  assign p = acc;
+endmodule
+
+module mul_50 (input signed [31:0] a, input signed [17:0] b, output signed [49:0] p);
+  assign p = a * b;
+endmodule

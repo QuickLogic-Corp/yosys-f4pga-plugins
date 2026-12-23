@@ -48,6 +48,12 @@ state <int> mul_nusers
 state <int> add_nusers
 state <int> mff_nusers
 
+// Hooks the pass sets after it builds the matcher, and before `run`. Phases that move a check out of
+// emit() report through them and refuse through offer_refused.
+udata <std::function<void(RTLIL::Cell *, std::string)>> note_refusal
+udata <std::function<void(RTLIL::Cell *, std::string)>> note_register_refusal
+udata <std::function<bool()>> offer_refused
+
 // The mul. Everything else hangs off this.
 //
 // No fanout guard here -- see the header. The count is recorded so the matches
@@ -321,5 +327,7 @@ match ff2
 endmatch
 
 code
+    if (offer_refused && offer_refused())
+        reject;
     accept;
 endcode
