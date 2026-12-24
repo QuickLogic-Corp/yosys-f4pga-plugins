@@ -3,6 +3,8 @@
 // so a guard that is too strict shows up here. Every shape must stay green before and after each move.
 //
 //   two_stage  mul -> reg -> reg, same clock, power-up value 0 on both: M and P banks
+//   two_stage_padded  the same, with r1 wider than the product and r2 wider than r1, each
+//              holding the narrower value sign-extended
 //   two_dsps   two multiplies, one output register each: neither register is claimed twice
 //   adder_m    mul -> reg -> add: an M register that is allowed in (power-up value 0)
 //   acc_50     a 50-bit accumulator: exactly the P port
@@ -10,6 +12,16 @@
 module two_stage (input clk, input signed [15:0] a, b, output signed [31:0] p);
   reg signed [31:0] r1 = 0;
   reg signed [31:0] r2 = 0;
+  always @(posedge clk) begin
+    r1 <= a * b;
+    r2 <= r1;
+  end
+  assign p = r2;
+endmodule
+
+module two_stage_padded (input clk, input signed [7:0] a, b, output signed [23:0] p);
+  reg signed [19:0] r1 = 0;
+  reg signed [23:0] r2 = 0;
   always @(posedge clk) begin
     r1 <= a * b;
     r2 <= r1;

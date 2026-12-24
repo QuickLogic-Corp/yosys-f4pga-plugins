@@ -1771,17 +1771,6 @@ struct QlDspV4Pass : public Pass {
         RTLIL::Cell *const ff2_cell = late.ff2_cell;
         RTLIL::Cell *const mff_cell = late.mff_cell;
 
-        // The M register's Q vanishes inside the DSP in the two-stage shape, so
-        // a `keep` on it has to refuse the absorption the same way `keep` on the
-        // DSP result does below.
-        if (ff2_cell != nullptr && mff_cell != nullptr && dspv4_sig_kept(mff_cell->getPort(ID::Q))) {
-            log_debug("  %s: not fused -- the first output register's value is "
-                      "marked keep\n",
-                      log_id(st.mul));
-            refuse_register(mff_cell, "its output is marked keep");
-            return false;
-        }
-
         // The DSP has no truncation between its multiplier and its ALU. When the
         // RTL keeps fewer product bits than the operands make and then reads the
         // result above that cut, the hardware fills those bits from the full

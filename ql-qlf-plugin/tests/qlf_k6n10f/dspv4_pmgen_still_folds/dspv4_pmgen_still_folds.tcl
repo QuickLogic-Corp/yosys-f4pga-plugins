@@ -1,4 +1,4 @@
-# dspv4_pmgen_still_folds -- five shapes that sit next to a refusal and must still fold.
+# dspv4_pmgen_still_folds -- six shapes that sit next to a refusal and must still fold.
 # Each is synthesised on its own and asserted on its own log and netlist.
 yosys -import
 if { [info procs quicklogic_eqn] == {} } { plugin -i ql-qlf }
@@ -12,11 +12,11 @@ set LIB [file normalize [file join [file dirname [info script]] .. .. ..]]
 read_verilog dspv4_pmgen_still_folds.v
 design -save rtl
 
-proc synth_one {top} {
+proc synth_one {top {flags ""}} {
     global PASS_NAME LIB
     design -load rtl
     hierarchy -top $top
-    tee -q -o synth_$top.log $PASS_NAME -family qlf_k6n10f -top $top -dspv4 -no_abc9 -lib_path $LIB/
+    tee -q -o synth_$top.log $PASS_NAME -family qlf_k6n10f -top $top -dspv4 -no_abc9 -lib_path $LIB/ {*}$flags
     yosys cd $top
     check -assert
 }
@@ -43,6 +43,12 @@ synth_one two_stage
 select -assert-count 1 t:QL_DSP4_M_DFFR_50
 select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
 nothing_left two_stage
+
+# -no_opt keeps the padding: the default flow's wreduce strips it from both flops.
+synth_one two_stage_padded -no_opt
+select -assert-count 1 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+nothing_left two_stage_padded
 
 synth_one two_dsps
 select -assert-count 2 t:QL_DSP4_ACC_DFFRE_64

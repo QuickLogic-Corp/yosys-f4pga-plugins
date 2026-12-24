@@ -329,7 +329,10 @@ match ff2
     filter ff != nullptr && GetSize(port(ff2, \D)) >= GetSize(port(ff, \Q))
     filter port(ff2, \D).extract(0, GetSize(port(ff, \Q))) == port(ff, \Q)
     filter nusers(port(ff2, \D)) <= 2
+    // B1 runs first on this match. The two-stage checks follow in emit()'s order, and each fires
+    // only on the two-stage shape; see dspv4_two_stage.
     filter dspv4_flop_unclaimed(absorbed, mul, ff2)
+    filter dspv4_first_register_unkept(sigmap, note_register_refusal, mul, add, ff, ff2)
     optional
 endmatch
 

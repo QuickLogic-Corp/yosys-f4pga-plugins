@@ -76,14 +76,16 @@ struct Dspv4Report {
     std::string reason;
 };
 
+// The pass's refuse() or refuse_register(), as the pattern's udata holds it.
+using Dspv4Note = std::function<void(RTLIL::Cell *, std::string)>;
+
 // Returns `cond`. When it is false, prints the line and tells `note` the reason for each cell, so a
 // check that moved into the pattern still names every cell it names in emit(). The line carries a
 // fixed "[pm] " marker; the test comparison strips it. `note` is note_refusal or
 // note_register_refusal, and may be empty. `debug_line` is called only when `cond` is false: a
 // filter runs once per candidate per path, and log_id() keeps a copy of each name until the pass
 // ends.
-static bool dspv4_guard(bool cond, const std::function<void(RTLIL::Cell *, std::string)> &note, const std::vector<Dspv4Report> &reports,
-                        const std::function<std::string()> &debug_line)
+static bool dspv4_guard(bool cond, const Dspv4Note &note, const std::vector<Dspv4Report> &reports, const std::function<std::string()> &debug_line)
 {
     if (cond)
         return true;
@@ -114,4 +116,32 @@ static bool dspv4_flop_unclaimed(const pool<RTLIL::Cell *> *absorbed, RTLIL::Cel
     bool unclaimed = absorbed == nullptr || !absorbed->count(flop);
     return dspv4_guard(unclaimed, nullptr, {},
                        [&] { return stringf("  %s: not fused -- flop %s is already absorbed by another DSP", log_id(mul), log_id(flop)); });
+}
+
+// True when emit() takes `first` into the M bank and `second` into P: the two-stage shape. These are
+// emit()'s own conditions (resolve_offer_late): no adder; `first` registers the product, no wider
+// than P, with only the product's sign (or zero) above it; `second` registers `first` the same way.
+// A check on `ff2` that fires only under this refuses only offers emit() would take as two stages.
+// `sigmap` is the matcher's. The pass's sigmapper gives the same answer: both are built from the
+// same module state, and neither changes during the run.
+static bool dspv4_two_stage(const SigMap &sigmap, RTLIL::Cell *mul, RTLIL::Cell *add, RTLIL::Cell *first, RTLIL::Cell *second)
+{
+    if (add != nullptr)
+        return false;
+    bool product_signed = mul->getParam(ID::A_SIGNED).as_bool() && mul->getParam(ID::B_SIGNED).as_bool();
+    SigSpec first_d = sigmap(first->getPort(ID::D));
+    if (GetSize(first_d) > DSPV4_P_WIDTH || !dspv4_extends_cleanly(first_d, sigmap(mul->getPort(ID::Y)), product_signed))
+        return false;
+    return dspv4_extends_cleanly(sigmap(second->getPort(ID::D)), sigmap(first->getPort(ID::Q)), product_signed);
+}
+
+// B2. In the two-stage shape the first register's output exists only inside the DSP, so a `keep`
+// on it refuses the offer. The raw Q, not the sigmapped one: the keep sits on the wire the design
+// named.
+static bool dspv4_first_register_unkept(const SigMap &sigmap, const Dspv4Note &note, RTLIL::Cell *mul, RTLIL::Cell *add, RTLIL::Cell *first,
+                                        RTLIL::Cell *second)
+{
+    bool unkept = !dspv4_sig_kept(first->getPort(ID::Q)) || !dspv4_two_stage(sigmap, mul, add, first, second);
+    return dspv4_guard(unkept, note, {{first, "its output is marked keep"}},
+                       [&] { return stringf("  %s: not fused -- the first output register's value is marked keep", log_id(mul)); });
 }

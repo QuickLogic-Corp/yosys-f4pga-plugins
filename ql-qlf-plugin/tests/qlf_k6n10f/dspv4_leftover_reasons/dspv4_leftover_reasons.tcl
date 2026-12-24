@@ -21,7 +21,7 @@ proc synth_one {top {prep ""}} {
     design -load rtl
     hierarchy -top $top
     if { $prep ne "" } { eval $prep }
-    tee -q -o synth_$top.log $PASS_NAME -family qlf_k6n10f -top $top -dspv4 -no_abc9 -lib_path $LIB/
+    tee -q -o synth_$top.log debug $PASS_NAME -family qlf_k6n10f -top $top -dspv4 -no_abc9 -lib_path $LIB/
     yosys cd $top
     check -assert
 }
@@ -37,12 +37,26 @@ proc log_lacks {top text} {
     close $f
     if { [string first $text $log] >= 0 } { error "$top: the log should not say: $text" }
 }
+# The pattern's filter refused the offer, not emit(): every line with the text carries the "[pm] "
+# marker, and there is at least one.
+proc only_marked {top text} {
+    set f [open synth_$top.log]
+    set marked 0
+    foreach line [split [read $f] "\n"] {
+        if { [string first $text $line] < 0 } { continue }
+        if { [string first {[pm] } $line] != 0 } { close $f; error "$top: emit() printed: $line" }
+        incr marked
+    }
+    close $f
+    if { $marked == 0 } { error "$top: no \[pm\] line says: $text" }
+}
 
 synth_one k2s
 select -assert-count 1 t:QL_DSP4_MULT
 select -assert-count 64 t:sdffre
 log_has k2s "1 x  its output is marked keep"
 log_lacks k2s "the DSP has no register stage after P"
+only_marked k2s "the first output register's value is marked keep"
 
 synth_one mk
 select -assert-count 35 t:adder_carry
