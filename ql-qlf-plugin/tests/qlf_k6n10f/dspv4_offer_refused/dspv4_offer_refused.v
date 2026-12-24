@@ -28,6 +28,10 @@
 //   m_reset_cut_two_stage   a*b kept at 12 of 16 bits; r1 <= it, a hand-placed $sdff with reset 5;
 //                           r2 <= r1 at 16 bits
 //   m_clock_first_sum_cut   m <= a*b on clk2; t = m + c kept at 36 of 37 bits; p <= p + t on clk
+//   m_pad_unsigned          unsigned m <= {x, a*b}; p = m + c: a bit above the product that is
+//                           not zero
+//   m_pad_wrong_reg         m <= {x, a*b}; s = m + c; p <= s + d: p registers the second sum, not
+//                           the cell's result
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -190,4 +194,22 @@ module m_clock_first_sum_cut (input clk, clk2, rst, input signed [17:0] a, b, in
   always @(posedge clk2) m <= a * b;
   always @(posedge clk)
     if (rst) p <= 0; else p <= p + t;
+endmodule
+
+module m_pad_unsigned (input clk, x, input [15:0] a, b, input [33:0] c, output [34:0] p);
+  wire [31:0] prod = a * b;
+  reg [32:0] m;
+  always @(posedge clk) m <= {x, prod};
+  assign p = m + c;
+endmodule
+
+module m_pad_wrong_reg (input clk, x, input signed [15:0] a, b, input signed [33:0] c, input signed [34:0] d,
+                        output reg signed [35:0] p);
+  wire signed [31:0] prod = a * b;
+  reg signed [32:0] m;
+  wire signed [34:0] s = $signed(m) + c;
+  always @(posedge clk) begin
+    m <= {x, prod};
+    p <= s + d;
+  end
 endmodule

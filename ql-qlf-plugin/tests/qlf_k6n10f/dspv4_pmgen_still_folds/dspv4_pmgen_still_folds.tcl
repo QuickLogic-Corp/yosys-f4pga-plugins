@@ -70,6 +70,12 @@ select -assert-count 1 t:QL_DSP4_M_DFFR_50
 select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
 nothing_left adder_m_registered
 
+# -no_opt keeps the padding: the default flow's wreduce strips it.
+synth_one adder_m_padded -no_opt
+log_has adder_m_padded "modes inferred: MULT_ADD_C x1"
+select -assert-count 1 t:QL_DSP4_M_DFFR_50
+nothing_left adder_m_padded
+
 synth_one acc_50
 log_has acc_50 "modes inferred: MULT_ACC x1"
 nothing_left acc_50

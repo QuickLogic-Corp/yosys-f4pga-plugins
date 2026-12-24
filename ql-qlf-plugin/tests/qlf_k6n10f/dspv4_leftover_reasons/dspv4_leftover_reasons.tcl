@@ -89,6 +89,7 @@ select -assert-count 35 t:adder_carry
 select -assert-count 33 t:sdffre
 log_has mp "1 x  adder: it reads an M register that cannot go in: the bits above the product are not a sign extension of it"
 log_has mp "1 x  the bits above the product are not a sign extension of it"
+only_marked mp "M register cannot be absorbed (the bits above the product are not a sign extension of it)"
 log_lacks mp "the pattern did not offer it"
 
 synth_one ap

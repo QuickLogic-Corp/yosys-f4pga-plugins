@@ -1764,8 +1764,25 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // True when the M register's bits above the product are the padding the
+    // M bank would add itself: the product's sign when both operands are
+    // signed, zero otherwise. wreduce narrows a multiply whose top bits nothing
+    // reads but leaves the register at its declared width, so D can be the
+    // product with padding on top -- see the diagram in ql-dspv4.pmg. The
+    // pattern checked that the product sits in D's low bits.
+    bool m_register_pads_product(RTLIL::Cell *mul, RTLIL::Cell *mff)
+    {
+        SigSpec d = sigmapper(mff->getPort(ID::D));
+        SigSpec y = sigmapper(mul->getPort(ID::Y));
+        SigBit pad = dspv4_result_signed(mul) ? y[GetSize(y) - 1] : SigBit(State::S0);
+        for (int i = GetSize(y); i < GetSize(d); i++)
+            if (d[i] != pad)
+                return false;
+        return true;
+    }
+
     // Why the M register cannot go in the M bank, or null when it can.
-    const char *m_register_refusal(const LateOffer &late)
+    const char *m_register_refusal(const ql_dspv4_pm::state_ql_dspv4_t &st, const LateOffer &late)
     {
         if (dspv4_flop_attrs_block(late.mff_cell))
             return "it carries keep or a non-zero init";
@@ -1776,6 +1793,8 @@ struct QlDspV4Pass : public Pass {
         // not agree (M takes RSTN, P takes ACCRSTN); their clocks must.
         if (m_and_result_clocks_differ(late))
             return "its clock differs from the output register's";
+        if (!m_register_pads_product(st.mul, late.mff_cell))
+            return dspv4_result_signed(st.mul) ? "the bits above the product are not a sign extension of it" : "the bits above the product are not zero";
         return nullptr;
     }
 
@@ -1795,7 +1814,7 @@ struct QlDspV4Pass : public Pass {
     {
         if (late.mff_cell == nullptr)
             return false;
-        const char *why = m_register_refusal(late);
+        const char *why = m_register_refusal(st, late);
         if (why == nullptr)
             return false;
         log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- M register cannot be absorbed "
@@ -1883,47 +1902,6 @@ struct QlDspV4Pass : public Pass {
                           "CLK_POLARITY=%d, product has %d user(s)\n",
                           log_id(st.mul), log_id(c), log_id(c->type), GetSize(d), GetSize(muly),
                           c->hasParam(ID(CLK_POLARITY)) ? c->getParam(ID(CLK_POLARITY)).as_bool() : -1, st.mul_nusers);
-            }
-        }
-        // If the M register cannot go in, the whole fusion has to be refused --
-        // NOT just the register. `add` was indexed on this flop's Q, so the
-        // adder about to be absorbed reads it. Keeping the adder while leaving
-        // the flop behind would emit a DSP that adds the *unregistered* product
-        // and delete the flop's only reader with it: a lost pipeline stage and a
-        // stranded net. Returning false lets pmgen offer the smaller shape
-        // instead, which is a bare MULT with the product register in P.
-        if (mff_cell != nullptr) {
-            const char *why = nullptr;
-
-            // D may be WIDER than the product. wreduce narrows the multiply when
-            // the upper product bits reach nothing downstream but leaves the
-            // register at its declared width, so D arrives as the product with
-            // sign padding on top -- see the diagram in ql-dspv4.pmg. The
-            // pattern already checked that the product occupies D's low bits;
-            // what is left is to confirm the bits above it really are that
-            // padding, and not a concatenation with unrelated data.
-            //
-            // Absorbing the wider register is sound: the M bank and the ALU are
-            // 50 bits and sign-extend, which is the same padding.
-            SigSpec d = sigmapper(mff_cell->getPort(ID::D));
-            SigSpec y = sigmapper(st.mul->getPort(ID::Y));
-            bool sgn = st.mul->getParam(ID::A_SIGNED).as_bool() && st.mul->getParam(ID::B_SIGNED).as_bool();
-            SigBit pad = sgn ? y[GetSize(y) - 1] : SigBit(State::S0);
-            for (int i = GetSize(y); i < GetSize(d); i++)
-                if (d[i] != pad) {
-                    why = sgn ? "the bits above the product are not a sign "
-                                "extension of it"
-                              : "the bits above the product are not zero";
-                    break;
-                }
-
-            if (why != nullptr) {
-                log_debug("  %s: not fused -- M register cannot be absorbed "
-                          "(%s), and the adder reads it\n",
-                          log_id(st.mul), why);
-                refuse(st.add, std::string("adder: it reads an M register that cannot go in: ") + why);
-                refuse_register(mff_cell, why);
-                return false;
             }
         }
 

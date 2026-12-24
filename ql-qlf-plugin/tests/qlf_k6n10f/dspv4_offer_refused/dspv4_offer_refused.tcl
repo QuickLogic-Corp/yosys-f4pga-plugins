@@ -244,3 +244,21 @@ select -assert-count 50 t:adder_carry
 log_has m_clock_first_sum_cut "1 x  adder: the RTL cuts the first sum to 36 bits and reads above the cut"
 only_marked m_clock_first_sum_cut "first-sum bits but reads"
 log_lacks m_clock_first_sum_cut "M register cannot be absorbed"
+
+# An unsigned product with a bit above it that is not zero. m and the adder stay in fabric.
+synth_one m_pad_unsigned
+log_has m_pad_unsigned "modes inferred: MULT x1"
+select -assert-count 35 t:adder_carry
+select -assert-count 33 t:sdffre
+log_has m_pad_unsigned "1 x  adder: it reads an M register that cannot go in: the bits above the product are not zero"
+log_has m_pad_unsigned "1 x  the bits above the product are not zero"
+only_marked m_pad_unsigned "M register cannot be absorbed (the bits above the product are not zero)"
+
+# Two defects: p registers the second sum, not the cell's result, and m holds another bit above
+# the product. Only the offer that holds p names it, so the check must not hide that reason.
+synth_one m_pad_wrong_reg
+log_has m_pad_wrong_reg "modes inferred: MULT x1"
+log_has m_pad_wrong_reg "1 x  it does not register the DSP result"
+log_has m_pad_wrong_reg "1 x  adder: it reads an M register that cannot go in: the bits above the product are not a sign extension of it"
+registers_named m_pad_wrong_reg 2
+only_marked m_pad_wrong_reg "M register cannot be absorbed (the bits above the product are not a sign extension of it)"
