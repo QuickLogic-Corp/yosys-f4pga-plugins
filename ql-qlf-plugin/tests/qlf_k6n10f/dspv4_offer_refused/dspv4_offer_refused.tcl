@@ -232,3 +232,15 @@ log_has m_reset_cut_two_stage "1 x  it resets to a non-zero value, and the P ban
 registers_named m_reset_cut_two_stage 2
 only_marked m_reset_cut_two_stage "product bits but reads"
 log_lacks m_reset_cut_two_stage "M register cannot be absorbed"
+
+# Two defects: m and p are on different clocks, and the RTL cuts the first sum. The cut check runs
+# first and names the accumulating adder; no later offer holds it. The cell then takes m and the
+# first adder.
+synth_one m_clock_first_sum_cut
+log_has m_clock_first_sum_cut "modes inferred: MULT_ADD_C x1"
+select -assert-count 1 t:QL_DSP4_M_DFFR_50
+select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 50 t:adder_carry
+log_has m_clock_first_sum_cut "1 x  adder: the RTL cuts the first sum to 36 bits and reads above the cut"
+only_marked m_clock_first_sum_cut "first-sum bits but reads"
+log_lacks m_clock_first_sum_cut "M register cannot be absorbed"

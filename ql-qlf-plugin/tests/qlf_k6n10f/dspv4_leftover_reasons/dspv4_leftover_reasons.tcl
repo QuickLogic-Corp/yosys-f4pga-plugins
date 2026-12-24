@@ -80,6 +80,7 @@ select -assert-count 1 t:QL_DSP4_M_DFFR_50
 select -assert-count 0 t:adder_carry
 select -assert-count 35 t:sdffre
 log_has mc "1 x  its clock differs from the M register's"
+only_marked mc "M register cannot be absorbed (its clock differs from the output register's)"
 log_lacks mc "adder: "
 log_lacks mc "the pattern did not offer it"
 

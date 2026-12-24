@@ -201,7 +201,7 @@ static bool dspv4_first_register_unkept(const SigMap &sigmap, const Dspv4Note &n
 }
 
 // The M and P banks share one clock pin, so in the two-stage shape both registers must be on
-// one clock. Names both, as emit() does.
+// one clock. Names both, as the pattern's offer check does for the adder shape.
 static bool dspv4_two_stage_one_clock(const SigMap &sigmap, const Dspv4Note &note, RTLIL::Cell *mul, RTLIL::Cell *add, RTLIL::Cell *first,
                                       RTLIL::Cell *second)
 {

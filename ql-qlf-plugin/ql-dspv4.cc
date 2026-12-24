@@ -1772,6 +1772,10 @@ struct QlDspV4Pass : public Pass {
         // The bank is DFFR: synchronous, active-low, resetting to zero.
         if (late.mff_cell->hasPort(ID(SRST)) && !late.mff_cell->getParam(ID(SRST_VALUE)).is_fully_zero())
             return "it resets to a non-zero value, and the bank resets to zero";
+        // M and P are separate banks but share one CLK pin. Their resets need
+        // not agree (M takes RSTN, P takes ACCRSTN); their clocks must.
+        if (m_and_result_clocks_differ(late))
+            return "its clock differs from the output register's";
         return nullptr;
     }
 
@@ -1891,13 +1895,6 @@ struct QlDspV4Pass : public Pass {
         if (mff_cell != nullptr) {
             const char *why = nullptr;
 
-            // M and P are separate banks but share one CLK pin. Their resets
-            // need not agree (M takes RSTN, P takes ACCRSTN); their clocks must.
-            // The two-stage shape never gets here with two clocks: the pattern's
-            // dspv4_two_stage_one_clock filter refuses it.
-            if (ff2_cell == nullptr && ff_cell != nullptr && sigmapper(mff_cell->getPort(ID(CLK))) != sigmapper(ff_cell->getPort(ID(CLK))))
-                why = "its clock differs from the output register's";
-
             // D may be WIDER than the product. wreduce narrows the multiply when
             // the upper product bits reach nothing downstream but leaves the
             // register at its declared width, so D arrives as the product with
@@ -1908,19 +1905,17 @@ struct QlDspV4Pass : public Pass {
             //
             // Absorbing the wider register is sound: the M bank and the ALU are
             // 50 bits and sign-extend, which is the same padding.
-            else {
-                SigSpec d = sigmapper(mff_cell->getPort(ID::D));
-                SigSpec y = sigmapper(st.mul->getPort(ID::Y));
-                bool sgn = st.mul->getParam(ID::A_SIGNED).as_bool() && st.mul->getParam(ID::B_SIGNED).as_bool();
-                SigBit pad = sgn ? y[GetSize(y) - 1] : SigBit(State::S0);
-                for (int i = GetSize(y); i < GetSize(d); i++)
-                    if (d[i] != pad) {
-                        why = sgn ? "the bits above the product are not a sign "
-                                    "extension of it"
-                                  : "the bits above the product are not zero";
-                        break;
-                    }
-            }
+            SigSpec d = sigmapper(mff_cell->getPort(ID::D));
+            SigSpec y = sigmapper(st.mul->getPort(ID::Y));
+            bool sgn = st.mul->getParam(ID::A_SIGNED).as_bool() && st.mul->getParam(ID::B_SIGNED).as_bool();
+            SigBit pad = sgn ? y[GetSize(y) - 1] : SigBit(State::S0);
+            for (int i = GetSize(y); i < GetSize(d); i++)
+                if (d[i] != pad) {
+                    why = sgn ? "the bits above the product are not a sign "
+                                "extension of it"
+                              : "the bits above the product are not zero";
+                    break;
+                }
 
             if (why != nullptr) {
                 log_debug("  %s: not fused -- M register cannot be absorbed "
@@ -1928,10 +1923,6 @@ struct QlDspV4Pass : public Pass {
                           log_id(st.mul), why);
                 refuse(st.add, std::string("adder: it reads an M register that cannot go in: ") + why);
                 refuse_register(mff_cell, why);
-                // A clock clash is between M and the result register; the next
-                // offer can keep M and leave the result register out.
-                if (ff2_cell == nullptr && ff_cell != nullptr && sigmapper(mff_cell->getPort(ID(CLK))) != sigmapper(ff_cell->getPort(ID(CLK))))
-                    refuse_register(ff_cell, "its clock differs from the M register's");
                 return false;
             }
         }

@@ -27,6 +27,7 @@
 //   m_reset_other_clock     m <= a*b, reset to 5, on clk2; p <= m + c on clk
 //   m_reset_cut_two_stage   a*b kept at 12 of 16 bits; r1 <= it, a hand-placed $sdff with reset 5;
 //                           r2 <= r1 at 16 bits
+//   m_clock_first_sum_cut   m <= a*b on clk2; t = m + c kept at 36 of 37 bits; p <= p + t on clk
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -180,4 +181,13 @@ module m_reset_cut_two_stage (input clk, rstn, input signed [7:0] a, b, output s
   \$sdff #(.WIDTH(12), .CLK_POLARITY(1'b1), .SRST_POLARITY(1'b0), .SRST_VALUE(12'd5)) r1 (.CLK(clk), .SRST(rstn), .D(p), .Q(q1));
   always @(posedge clk) r2 <= q1;
   assign q = r2;
+endmodule
+
+module m_clock_first_sum_cut (input clk, clk2, rst, input signed [17:0] a, b, input signed [35:0] c,
+                              output reg signed [49:0] p);
+  reg signed [35:0] m;
+  wire signed [35:0] t = m + c;
+  always @(posedge clk2) m <= a * b;
+  always @(posedge clk)
+    if (rst) p <= 0; else p <= p + t;
 endmodule
