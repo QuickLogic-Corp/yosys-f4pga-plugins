@@ -1,5 +1,6 @@
 // Offers the pattern's last check refuses: checks that need the whole offer, made just before the
-// pattern accepts it (offer_refused in ql-dspv4.pmg). One module per shape.
+// pattern accepts it. ql-dspv4.pmg calls them through its offer_refused hook; they are
+// offer_refused() in ql-dspv4.cc. One module per shape.
 //
 //   sum_read_twice          s = a*b + p; p <= s + c; q <= s: the first sum has a second reader, q
 //   mul_51                  a 51-bit product: wider than the 50-bit P port
