@@ -10,7 +10,7 @@ if { [info commands synth_ql] != {} } { set PASS_NAME synth_ql }
 
 set LIB [file normalize [file join [file dirname [info script]] .. .. ..]]
 
-# -icells: one shape places a $add cell by hand.
+# -icells: two shapes place a cell by hand.
 read_verilog -icells dspv4_offer_refused.v
 design -save rtl
 
@@ -193,3 +193,42 @@ log_has m_init_cut_two_stage "1 x  it carries keep or a non-zero init"
 registers_named m_init_cut_two_stage 2
 only_marked m_init_cut_two_stage "product bits but reads"
 log_lacks m_init_cut_two_stage "M register cannot be absorbed"
+
+# r1 resets to 5, and the M bank resets to zero. Neither register goes in; r1 is named.
+synth_one m_reset_two_stage
+log_has m_reset_two_stage "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 64 t:sdffre
+log_has m_reset_two_stage "1 x  it resets to a non-zero value, and the bank resets to zero"
+registers_named m_reset_two_stage 1
+only_marked m_reset_two_stage "M register cannot be absorbed (it resets to a non-zero value, and the bank resets to zero)"
+
+# Two defects: p registers the second sum, not the cell's result, and m resets to 5. Only the
+# offer that holds p names it, so the check must not hide that reason.
+synth_one m_reset_wrong_reg
+log_has m_reset_wrong_reg "modes inferred: MULT x1"
+log_has m_reset_wrong_reg "1 x  it does not register the DSP result"
+log_has m_reset_wrong_reg "1 x  adder: it reads an M register that cannot go in: it resets to a non-zero value, and the bank resets to zero"
+registers_named m_reset_wrong_reg 2
+only_marked m_reset_wrong_reg "M register cannot be absorbed (it resets to a non-zero value, and the bank resets to zero)"
+
+# Two defects: m resets to 5, and p is on another clock. The refusal names p too; no other offer
+# does.
+synth_one m_reset_other_clock
+log_has m_reset_other_clock "modes inferred: MULT x1"
+log_has m_reset_other_clock "1 x  its clock differs from the M register's"
+log_has m_reset_other_clock "1 x  adder: it reads an M register that cannot go in: it resets to a non-zero value, and the bank resets to zero"
+registers_named m_reset_other_clock 2
+only_marked m_reset_other_clock "M register cannot be absorbed (it resets to a non-zero value, and the bank resets to zero)"
+
+# Two defects: r2 reads the cut product above the cut, and r1 resets to 5. The cut check runs
+# first and names r2; the next offer names r1, for the P bank. -no_opt keeps r2 at 16 bits.
+synth_one m_reset_cut_two_stage -no_opt
+log_has m_reset_cut_two_stage "modes inferred: MULT x1"
+select -assert-count 28 t:sdffre
+log_has m_reset_cut_two_stage "1 x  the RTL cuts the product to 12 bits and it reads above the cut"
+log_has m_reset_cut_two_stage "1 x  it resets to a non-zero value, and the P bank resets to zero"
+registers_named m_reset_cut_two_stage 2
+only_marked m_reset_cut_two_stage "product bits but reads"
+log_lacks m_reset_cut_two_stage "M register cannot be absorbed"

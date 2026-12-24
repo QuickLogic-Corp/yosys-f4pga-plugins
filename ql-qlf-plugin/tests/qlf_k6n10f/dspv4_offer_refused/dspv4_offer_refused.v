@@ -21,6 +21,12 @@
 //   m_kept_other_clock      (* keep *) m <= a*b on clk2; p <= m + c on clk
 //   m_init_cut_two_stage    a*b kept at 12 of 16 bits; r1 <= it, power-up value 1; r2 <= r1 at
 //                           16 bits
+//   m_reset_two_stage       r1 <= a*b, reset to 5; r2 <= r1
+//   m_reset_wrong_reg       m <= a*b, reset to 5; s = m + c; p <= s + d: p registers the second
+//                           sum, not the cell's result
+//   m_reset_other_clock     m <= a*b, reset to 5, on clk2; p <= m + c on clk
+//   m_reset_cut_two_stage   a*b kept at 12 of 16 bits; r1 <= it, a hand-placed $sdff with reset 5;
+//                           r2 <= r1 at 16 bits
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -132,5 +138,46 @@ module m_init_cut_two_stage (input clk, input signed [7:0] a, b, output signed [
     r1 <= p;
     r2 <= r1;
   end
+  assign q = r2;
+endmodule
+
+module m_reset_two_stage (input clk, rstn, input signed [15:0] a, b, output signed [31:0] p);
+  reg signed [31:0] r1, r2;
+  always @(posedge clk) begin
+    if (!rstn) r1 <= 5;
+    else       r1 <= a * b;
+    r2 <= r1;
+  end
+  assign p = r2;
+endmodule
+
+module m_reset_wrong_reg (input clk, rstn, input signed [15:0] a, b, input signed [33:0] c,
+                          input signed [34:0] d, output reg signed [35:0] p);
+  reg signed [31:0] m;
+  wire signed [34:0] s = m + c;
+  always @(posedge clk) begin
+    if (!rstn) m <= 5;
+    else       m <= a * b;
+    p <= s + d;
+  end
+endmodule
+
+module m_reset_other_clock (input clk, clk2, rstn, input signed [15:0] a, b, input signed [33:0] c,
+                            output reg signed [34:0] p);
+  reg signed [31:0] m;
+  always @(posedge clk2)
+    if (!rstn) m <= 5;
+    else       m <= a * b;
+  always @(posedge clk) p <= m + c;
+endmodule
+
+// As Verilog, the reset is a $mux before a $dff under -no_opt, and the pattern does not match it
+// as a register. So r1 is an RTLIL $sdff placed by hand (the test reads this file with -icells).
+module m_reset_cut_two_stage (input clk, rstn, input signed [7:0] a, b, output signed [15:0] q);
+  wire signed [11:0] p = a * b;
+  wire signed [11:0] q1;
+  reg signed [15:0] r2;
+  \$sdff #(.WIDTH(12), .CLK_POLARITY(1'b1), .SRST_POLARITY(1'b0), .SRST_VALUE(12'd5)) r1 (.CLK(clk), .SRST(rstn), .D(p), .Q(q1));
+  always @(posedge clk) r2 <= q1;
   assign q = r2;
 endmodule

@@ -1769,6 +1769,9 @@ struct QlDspV4Pass : public Pass {
     {
         if (dspv4_flop_attrs_block(late.mff_cell))
             return "it carries keep or a non-zero init";
+        // The bank is DFFR: synchronous, active-low, resetting to zero.
+        if (late.mff_cell->hasPort(ID(SRST)) && !late.mff_cell->getParam(ID(SRST_VALUE)).is_fully_zero())
+            return "it resets to a non-zero value, and the bank resets to zero";
         return nullptr;
     }
 
@@ -1888,15 +1891,11 @@ struct QlDspV4Pass : public Pass {
         if (mff_cell != nullptr) {
             const char *why = nullptr;
 
-            // The bank is DFFR: synchronous, active-low, resetting to zero.
-            if (mff_cell->hasPort(ID(SRST)) && !mff_cell->getParam(ID(SRST_VALUE)).is_fully_zero())
-                why = "it resets to a non-zero value, and the bank resets to zero";
-
             // M and P are separate banks but share one CLK pin. Their resets
             // need not agree (M takes RSTN, P takes ACCRSTN); their clocks must.
             // The two-stage shape never gets here with two clocks: the pattern's
             // dspv4_two_stage_one_clock filter refuses it.
-            else if (ff2_cell == nullptr && ff_cell != nullptr && sigmapper(mff_cell->getPort(ID(CLK))) != sigmapper(ff_cell->getPort(ID(CLK))))
+            if (ff2_cell == nullptr && ff_cell != nullptr && sigmapper(mff_cell->getPort(ID(CLK))) != sigmapper(ff_cell->getPort(ID(CLK))))
                 why = "its clock differs from the output register's";
 
             // D may be WIDER than the product. wreduce narrows the multiply when

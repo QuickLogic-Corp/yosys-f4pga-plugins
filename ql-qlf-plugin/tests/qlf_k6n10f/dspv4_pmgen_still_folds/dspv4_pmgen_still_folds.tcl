@@ -59,6 +59,11 @@ log_has adder_m "modes inferred: MULT_ADD_C x1"
 select -assert-count 1 t:QL_DSP4_M_DFFR_50
 nothing_left adder_m
 
+synth_one adder_m_reset_zero
+log_has adder_m_reset_zero "modes inferred: MULT_ADD_C x1"
+select -assert-count 1 t:QL_DSP4_M_DFFR_50
+nothing_left adder_m_reset_zero
+
 synth_one acc_50
 log_has acc_50 "modes inferred: MULT_ACC x1"
 nothing_left acc_50

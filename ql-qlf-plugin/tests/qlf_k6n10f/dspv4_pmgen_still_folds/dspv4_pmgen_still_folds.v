@@ -7,6 +7,7 @@
 //              holding the narrower value sign-extended
 //   two_dsps   two multiplies, one output register each: neither register is claimed twice
 //   adder_m    mul -> reg -> add: an M register that is allowed in (power-up value 0)
+//   adder_m_reset_zero  the same, with the M register resetting to 0, as the M bank does
 //   acc_50     a 50-bit accumulator: exactly the P port
 //   mul_50     a 32x18 multiply: a 50-bit product, exactly the P port
 //   acc_c_50   s = a*b + p; p <= s + c at 50 bits: the second adder's result, exactly the P port
@@ -44,6 +45,15 @@ endmodule
 module adder_m (input clk, input signed [15:0] a, b, input signed [33:0] c, output signed [34:0] p);
   reg signed [31:0] m = 0;
   always @(posedge clk) m <= a * b;
+  assign p = m + c;
+endmodule
+
+module adder_m_reset_zero (input clk, rstn, input signed [15:0] a, b, input signed [33:0] c,
+                           output signed [34:0] p);
+  reg signed [31:0] m;
+  always @(posedge clk)
+    if (!rstn) m <= 0;
+    else       m <= a * b;
   assign p = m + c;
 endmodule
 

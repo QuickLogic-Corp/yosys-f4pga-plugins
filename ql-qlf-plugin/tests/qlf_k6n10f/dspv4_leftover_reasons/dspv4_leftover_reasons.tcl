@@ -70,6 +70,7 @@ select -assert-count 35 t:adder_carry
 select -assert-count 32 t:sdffre
 log_has mz "1 x  adder: it reads an M register that cannot go in: it resets to a non-zero value, and the bank resets to zero"
 log_has mz "1 x  it resets to a non-zero value, and the bank resets to zero"
+only_marked mz "M register cannot be absorbed (it resets to a non-zero value, and the bank resets to zero)"
 
 # The cell keeps M and the adder and gives up the result register: only that
 # register may be named, and not as "not offered".
