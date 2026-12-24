@@ -10,7 +10,8 @@ if { [info commands synth_ql] != {} } { set PASS_NAME synth_ql }
 
 set LIB [file normalize [file join [file dirname [info script]] .. .. ..]]
 
-read_verilog dspv4_offer_refused.v
+# -icells: one shape places a $add cell by hand.
+read_verilog -icells dspv4_offer_refused.v
 design -save rtl
 
 proc synth_one {top {flags ""}} {
@@ -136,3 +137,13 @@ select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
 select -assert-count 50 t:adder_carry
 log_has first_sum_cut "1 x  adder: the RTL cuts the first sum to 36 bits and reads above the cut"
 only_marked first_sum_cut "first-sum bits but reads"
+
+# Two defects: p is wider than the P port, and the RTL cuts the first sum. Only the offer that
+# holds p names it, so the check must not hide that reason. -no_opt keeps p's 51 bits.
+synth_one first_sum_cut_wide_reg -no_opt
+log_has first_sum_cut_wide_reg "modes inferred: MULT_ADD_C x1"
+select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
+log_has first_sum_cut_wide_reg "1 x  it is wider than the P port"
+log_has first_sum_cut_wide_reg "1 x  adder: the RTL cuts the first sum to 36 bits and reads above the cut"
+registers_named first_sum_cut_wide_reg 1
+only_marked first_sum_cut_wide_reg "first-sum bits but reads"
