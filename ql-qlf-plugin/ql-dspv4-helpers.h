@@ -79,6 +79,10 @@ struct Dspv4Report {
 // The pass's refuse() or refuse_register(), as the pattern's udata holds it.
 using Dspv4Note = std::function<void(RTLIL::Cell *, std::string)>;
 
+// Starts every debug line a check in the pattern prints; the test comparison strips it. A string
+// literal, so it joins a format string and log_debug() still builds nothing when debug is off.
+#define DSPV4_PATTERN_MARKER "[pm] "
+
 // What a refusing check says: one debug line, and a reason for each cell it names.
 struct Dspv4Refusal {
     std::string debug_line;
@@ -87,7 +91,7 @@ struct Dspv4Refusal {
 
 // Returns `cond`. When it is false, prints the refusal's line and tells `note` the reason for each
 // cell, so a check that moved into the pattern still names every cell it named in emit(). The
-// line carries a fixed "[pm] " marker; the test comparison strips it. `note` is note_refusal or
+// line starts with DSPV4_PATTERN_MARKER. `note` is note_refusal or
 // note_register_refusal, and may be empty. `refusal` is called only when `cond` is false: a filter
 // runs once per candidate per path, and log_id() keeps a copy of each name until the pass ends.
 static bool dspv4_guard(bool cond, const Dspv4Note &note, const std::function<Dspv4Refusal()> &refusal)
@@ -95,7 +99,7 @@ static bool dspv4_guard(bool cond, const Dspv4Note &note, const std::function<Ds
     if (cond)
         return true;
     Dspv4Refusal said = refusal();
-    log_debug("[pm] %s\n", said.debug_line.c_str());
+    log_debug(DSPV4_PATTERN_MARKER "%s\n", said.debug_line.c_str());
     if (note)
         for (auto &report : said.reports)
             note(report.cell, report.reason);

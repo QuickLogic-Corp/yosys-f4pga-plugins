@@ -1683,7 +1683,7 @@ struct QlDspV4Pass : public Pass {
     {
         if (early.acc_cell == nullptr || st.add_nusers <= 2)
             return false;
-        log_debug("[pm]   %s: not fused as MULT_ACC_C -- the first adder's sum has "
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused as MULT_ACC_C -- the first adder's sum has "
                   "%d readers, and absorbing the second adder would strip it\n",
                   log_id(st.mul), st.add_nusers - 1);
         refuse(early.acc_cell, "adder: the first sum has other readers, so this adder cannot join the cell");
@@ -1712,7 +1712,7 @@ struct QlDspV4Pass : public Pass {
         int width = GetSize(early.dsp_result);
         if (width <= DSPV4_P_WIDTH)
             return false;
-        log_debug("[pm]   %s: not fused -- %d-bit result exceeds the %d-bit P "
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- %d-bit result exceeds the %d-bit P "
                   "port\n",
                   log_id(st.mul), width, DSPV4_P_WIDTH);
         refuse(early.out_cell, stringf("%s: its %d-bit result exceeds the %d-bit P port", early.out_cell == st.mul ? "multiply" : "adder",
@@ -1733,7 +1733,7 @@ struct QlDspV4Pass : public Pass {
         int read = late.read_width;
         if (kept >= full_product || read <= kept)
             return false;
-        log_debug("[pm]   %s: not fused -- the RTL keeps %d of %d product bits "
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- the RTL keeps %d of %d product bits "
                   "but reads the %d-bit result above that cut\n",
                   log_id(st.mul), kept, full_product, read);
         if (st.add != nullptr)
@@ -1757,7 +1757,7 @@ struct QlDspV4Pass : public Pass {
         int read = late.read_width;
         if (kept_sum >= full_sum || read <= kept_sum)
             return false;
-        log_debug("[pm]   %s: not fused -- the RTL keeps %d of %d first-sum "
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- the RTL keeps %d of %d first-sum "
                   "bits but reads the %d-bit result above that cut\n",
                   log_id(st.mul), kept_sum, full_sum, read);
         refuse(early.acc_cell, stringf("adder: the RTL cuts the first sum to %d bits and reads above the cut", kept_sum));
