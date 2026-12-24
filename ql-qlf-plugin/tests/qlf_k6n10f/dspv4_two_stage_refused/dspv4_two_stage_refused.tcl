@@ -61,8 +61,8 @@ proc registers_named {top expected} {
     if { $total != $expected } { error "$top: the log names $total result register(s), not $expected" }
 }
 
-# B2, through the gate's padding: r1 stays in fabric with its reason, and the cell takes neither
-# register. -no_opt keeps the padding: the default flow's wreduce strips it from both flops.
+# Keep on r1, through the gate's padding: r1 stays in fabric with its reason, and the cell takes
+# neither register. -no_opt keeps the padding: the default flow's wreduce strips it from both flops.
 synth_one first_kept_padded "" -no_opt
 log_has first_kept_padded "modes inferred: MULT x1"
 select -assert-count 0 t:QL_DSP4_M_DFFR_50
@@ -70,8 +70,8 @@ select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
 log_has first_kept_padded "1 x  its output is marked keep"
 only_marked first_kept_padded "the first output register's value is marked keep"
 
-# The gate's part 3 fails, so B2 does not fire: r2 keeps the reason emit() gives it, and r1 the
-# reason the one-register offer gives it.
+# r2 is not an extension of r1, so the gate fails and the check on r1's keep does not fire. r2
+# keeps the reason emit() gives it, and r1 the reason the one-register offer gives it.
 synth_one first_kept_bad_pad
 log_has first_kept_bad_pad "modes inferred: MULT x1"
 select -assert-count 64 t:sdffre
@@ -79,7 +79,7 @@ log_has first_kept_bad_pad "1 x  the bits above the first register are not an ex
 log_has first_kept_bad_pad "1 x  it carries keep or a non-zero init"
 log_lacks first_kept_bad_pad "the first output register's value is marked keep"
 
-# B6: r1 and r2 on different clocks. The cell takes r1 in its P bank; r2 stays in fabric with
+# r1 and r2 on different clocks. The cell takes r1 in its P bank; r2 stays in fabric with
 # its reason.
 synth_one second_other_clock
 log_has second_other_clock "modes inferred: MULT x1"
@@ -89,7 +89,7 @@ select -assert-count 32 t:sdffre
 log_has second_other_clock "1 x  its clock differs from the M register's"
 only_marked second_other_clock "M register cannot be absorbed (its clock differs from the output register's)"
 
-# B6, through the gate's padding.
+# Different clocks, through the gate's padding.
 synth_one second_other_clock_padded "" -no_opt
 log_has second_other_clock_padded "modes inferred: MULT x1"
 select -assert-count 0 t:QL_DSP4_M_DFFR_50
@@ -98,14 +98,14 @@ select -assert-count 24 t:sdffre
 log_has second_other_clock_padded "1 x  its clock differs from the M register's"
 only_marked second_other_clock_padded "M register cannot be absorbed (its clock differs from the output register's)"
 
-# The gate's part 3 fails, so B6 does not fire: r2 keeps the reason emit() gives it, and the cell
-# takes r1.
+# r2 is not an extension of r1, so the gate fails and the clock check does not fire. r2 keeps
+# the reason emit() gives it, and the cell takes r1.
 synth_one second_other_clock_bad_pad
 select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
 log_has second_other_clock_bad_pad "1 x  the bits above the first register are not an extension of it"
 log_lacks second_other_clock_bad_pad "clock differs"
 
-# B6 plus a defect on r1: both registers stay in fabric, and both are named.
+# Different clocks plus a defect on r1: both registers stay in fabric, and both are named.
 synth_one second_other_clock_first_init
 select -assert-count 64 t:sdffre
 registers_named second_other_clock_first_init 2
@@ -114,7 +114,7 @@ synth_one second_other_clock_first_reset
 select -assert-count 64 t:sdffre
 registers_named second_other_clock_first_reset 2
 
-# B4: keep on r2's output wire. The P bank cannot hold it. The cell takes r1 in its P bank; r2
+# Keep on r2's output wire. The P bank cannot hold it. The cell takes r1 in its P bank; r2
 # stays in fabric with its reason.
 synth_one second_kept
 log_has second_kept "modes inferred: MULT x1"
@@ -124,7 +124,7 @@ select -assert-count 32 t:sdffre
 log_has second_kept "1 x  it carries keep or a non-zero init"
 only_marked second_kept "the output flop carries keep or a non-zero init"
 
-# B4: keep on r2's cell.
+# Keep on r2's cell.
 synth_one second_cell_kept {yosys proc; yosys setattr -set keep 1 w:r2 %ci:+\[Q\] w:r2 %d}
 log_has second_cell_kept "modes inferred: MULT x1"
 select -assert-count 0 t:QL_DSP4_M_DFFR_50
@@ -133,7 +133,7 @@ select -assert-count 32 t:sdffre
 log_has second_cell_kept "1 x  it carries keep or a non-zero init"
 only_marked second_cell_kept "the output flop carries keep or a non-zero init"
 
-# B4: r2 has a power-up value.
+# r2 has a power-up value.
 synth_one second_init
 log_has second_init "modes inferred: MULT x1"
 select -assert-count 0 t:QL_DSP4_M_DFFR_50
@@ -142,7 +142,7 @@ select -assert-count 32 t:sdffre
 log_has second_init "1 x  it carries keep or a non-zero init"
 only_marked second_init "the output flop carries keep or a non-zero init"
 
-# B4, through the gate's padding.
+# Keep on r2, through the gate's padding.
 synth_one second_kept_padded "" -no_opt
 log_has second_kept_padded "modes inferred: MULT x1"
 select -assert-count 0 t:QL_DSP4_M_DFFR_50
@@ -151,15 +151,16 @@ select -assert-count 24 t:sdffre
 log_has second_kept_padded "1 x  it carries keep or a non-zero init"
 only_marked second_kept_padded "the output flop carries keep or a non-zero init"
 
-# The gate's part 3 fails, so B4 does not fire: r2 keeps the reason emit() gives it, and the cell
-# takes r1.
+# r2 is not an extension of r1, so the gate fails and the check on r2 does not fire. r2 keeps
+# the reason emit() gives it, and the cell takes r1.
 synth_one second_kept_bad_pad
 select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
 log_has second_kept_bad_pad "1 x  the bits above the first register are not an extension of it"
 log_lacks second_kept_bad_pad "it carries keep or a non-zero init"
 
-# B4 plus a defect on r1: both registers stay in fabric, and r1 stays named. With a power-up value
-# r1's reason reads like r2's, so the block counts registers; with a reset it has its own text.
+# Keep on r2 plus a defect on r1: both registers stay in fabric, and r1 stays named. With a
+# power-up value r1's reason reads like r2's, so the block counts registers; with a reset it has
+# its own text.
 synth_one second_kept_first_init
 select -assert-count 64 t:sdffre
 registers_named second_kept_first_init 2

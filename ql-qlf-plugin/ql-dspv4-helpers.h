@@ -102,7 +102,7 @@ static bool dspv4_guard(bool cond, const Dspv4Note &note, const std::function<Ds
     return false;
 }
 
-// B1. A flop another DSP has already claimed must not be claimed again. The two removal paths do
+// A flop another DSP has already claimed must not be claimed again. The two removal paths do
 // not know about each other: pmgen's autoremove fires in the matcher's destructor, the operand and
 // C chains are drained from pending_removal afterwards, and a flop in both is passed to
 // module->remove() twice -- a crash at the drain, not a wrong netlist.
@@ -183,7 +183,7 @@ static bool dspv4_two_stage(const SigMap &sigmap, RTLIL::Cell *mul, RTLIL::Cell 
            dspv4_second_register_extends(sigmap, first, second, product_signed);
 }
 
-// B2. In the two-stage shape the first register's output exists only inside the DSP, so a `keep`
+// In the two-stage shape the first register's output exists only inside the DSP, so a `keep`
 // on it refuses the offer. The raw Q, not the sigmapped one: the keep sits on the wire the design
 // named.
 static bool dspv4_first_register_unkept(const SigMap &sigmap, const Dspv4Note &note, RTLIL::Cell *mul, RTLIL::Cell *add, RTLIL::Cell *first,
@@ -196,7 +196,7 @@ static bool dspv4_first_register_unkept(const SigMap &sigmap, const Dspv4Note &n
     });
 }
 
-// B6. The M and P banks share one clock pin, so in the two-stage shape both registers must be on
+// The M and P banks share one clock pin, so in the two-stage shape both registers must be on
 // one clock. Names both, as emit() does.
 static bool dspv4_two_stage_one_clock(const SigMap &sigmap, const Dspv4Note &note, RTLIL::Cell *mul, RTLIL::Cell *add, RTLIL::Cell *first,
                                       RTLIL::Cell *second)
@@ -210,7 +210,7 @@ static bool dspv4_two_stage_one_clock(const SigMap &sigmap, const Dspv4Note &not
     });
 }
 
-// B4. In the two-stage shape the second register goes in the P bank, which cannot hold a keep or a
+// In the two-stage shape the second register goes in the P bank, which cannot hold a keep or a
 // non-zero power-up value.
 static bool dspv4_second_register_plain(const SigMap &sigmap, const Dspv4Note &note, RTLIL::Cell *mul, RTLIL::Cell *add, RTLIL::Cell *first,
                                         RTLIL::Cell *second)

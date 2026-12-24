@@ -48,12 +48,13 @@ state <int> mul_nusers
 state <int> add_nusers
 state <int> mff_nusers
 
-// Hooks the pass sets after it builds the matcher, and before `run`. Phases that move a check out of
-// emit() report through them and refuse through offer_refused.
+// Hooks the pass sets after it builds the matcher, and before `run`. A check in the pattern names
+// the cells it refuses through the first two. offer_refused runs checks on the whole offer, just
+// before accept.
 udata <std::function<void(RTLIL::Cell *, std::string)>> note_refusal
 udata <std::function<void(RTLIL::Cell *, std::string)>> note_register_refusal
 udata <std::function<bool()>> offer_refused
-// Flops another DSP has taken: the pass's own set, read by the B1 filters.
+// Flops another DSP has taken: the pass's own set, read by the dspv4_flop_unclaimed filters.
 udata <const pool<RTLIL::Cell *> *> absorbed
 
 // The mul. Everything else hangs off this.
@@ -329,8 +330,10 @@ match ff2
     filter ff != nullptr && GetSize(port(ff2, \D)) >= GetSize(port(ff, \Q))
     filter port(ff2, \D).extract(0, GetSize(port(ff, \Q))) == port(ff, \Q)
     filter nusers(port(ff2, \D)) <= 2
-    // B1 runs first on this match. The two-stage checks follow in emit()'s order, and each fires
-    // only on the two-stage shape; see dspv4_two_stage.
+    // The claimed-flop check runs first. The three two-stage checks keep emit()'s order among
+    // themselves, and each fires only on the two-stage shape (dspv4_two_stage). They run before
+    // every check left in emit(), so with a second defect a register can get a different, true
+    // reason than emit() gave it first.
     filter dspv4_flop_unclaimed(absorbed, mul, ff2)
     filter dspv4_first_register_unkept(sigmap, note_register_refusal, mul, add, ff, ff2)
     filter dspv4_two_stage_one_clock(sigmap, note_register_refusal, mul, add, ff, ff2)

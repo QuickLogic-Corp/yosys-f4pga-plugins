@@ -1676,8 +1676,8 @@ struct QlDspV4Pass : public Pass {
         walk_counts.clear();
         walk_end_none = walk_end_exhausted = 0;
 
-        // A flop another DSP already took never reaches here: the pattern's B1
-        // filters (dspv4_flop_unclaimed) refuse it on every match that holds one.
+        // A flop another DSP already took never reaches here: the pattern's
+        // dspv4_flop_unclaimed filters refuse it on every match that holds one.
         const EarlyOffer early = resolve_offer_early(st);
         const bool feedback_on_add = early.feedback_on_add;
         const bool feedback = early.feedback;
@@ -1828,7 +1828,7 @@ struct QlDspV4Pass : public Pass {
             // M and P are separate banks but share one CLK pin. Their resets
             // need not agree (M takes RSTN, P takes ACCRSTN); their clocks must.
             // The two-stage shape never gets here with two clocks: the pattern's
-            // B6 filter (dspv4_two_stage_one_clock) refuses it.
+            // dspv4_two_stage_one_clock filter refuses it.
             else if (ff2_cell == nullptr && ff_cell != nullptr && sigmapper(mff_cell->getPort(ID(CLK))) != sigmapper(ff_cell->getPort(ID(CLK))))
                 why = "its clock differs from the output register's";
 
@@ -1936,7 +1936,7 @@ struct QlDspV4Pass : public Pass {
                 return false;
             }
         // The two-stage shape's second register never gets here with these: the
-        // pattern's B4 filter (dspv4_second_register_plain) refuses it.
+        // pattern's dspv4_second_register_plain filter refuses it.
         if (ff2_cell == nullptr && ff_cell != nullptr && dspv4_flop_attrs_block(ff_cell)) {
             log_debug("  %s: not fused -- the output flop carries keep or a "
                       "non-zero init, which the DSP's P register cannot "
