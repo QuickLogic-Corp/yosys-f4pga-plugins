@@ -16,6 +16,10 @@
 //   second_kept_bad_pad      keep on r2, and r2 is not an extension of r1: no gate
 //   second_kept_first_init   keep on r2, and r1 has power-up value 1
 //   second_kept_first_reset  keep on r2, and r1 resets to 5
+//   second_other_clock_unsigned    two clocks; an unsigned product, so the padding is zeros
+//   second_kept_unsigned           keep on r2; the same unsigned padding
+//   second_other_clock_full_width  two clocks; a 50-bit product, so r1 is exactly as wide as P
+//   second_kept_full_width         keep on r2; the same 50-bit registers
 module first_kept_padded (input clk, input signed [7:0] a, b, output signed [23:0] p);
   (* keep *) reg signed [19:0] r1;
   reg signed [23:0] r2;
@@ -141,6 +145,41 @@ module second_kept_first_reset (input clk, rstn, input signed [15:0] a, b, outpu
   always @(posedge clk) begin
     if (!rstn) r1 <= 5;
     else       r1 <= a * b;
+    r2 <= r1;
+  end
+  assign p = r2;
+endmodule
+
+module second_other_clock_unsigned (input clk, clk2, input [7:0] a, b, output [23:0] p);
+  reg [19:0] r1;
+  reg [23:0] r2;
+  always @(posedge clk) r1 <= a * b;
+  always @(posedge clk2) r2 <= r1;
+  assign p = r2;
+endmodule
+
+module second_kept_unsigned (input clk, input [7:0] a, b, output [23:0] p);
+  reg [19:0] r1;
+  (* keep *) reg [23:0] r2;
+  always @(posedge clk) begin
+    r1 <= a * b;
+    r2 <= r1;
+  end
+  assign p = r2;
+endmodule
+
+module second_other_clock_full_width (input clk, clk2, input signed [31:0] a, input signed [17:0] b, output signed [49:0] p);
+  reg signed [49:0] r1, r2;
+  always @(posedge clk) r1 <= a * b;
+  always @(posedge clk2) r2 <= r1;
+  assign p = r2;
+endmodule
+
+module second_kept_full_width (input clk, input signed [31:0] a, input signed [17:0] b, output signed [49:0] p);
+  reg signed [49:0] r1;
+  (* keep *) reg signed [49:0] r2;
+  always @(posedge clk) begin
+    r1 <= a * b;
     r2 <= r1;
   end
   assign p = r2;

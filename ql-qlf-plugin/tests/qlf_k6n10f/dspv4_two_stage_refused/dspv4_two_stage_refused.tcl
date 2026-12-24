@@ -167,3 +167,34 @@ registers_named second_kept_first_init 2
 synth_one second_kept_first_reset
 select -assert-count 64 t:sdffre
 log_has second_kept_first_reset "it resets to a non-zero value"
+
+# The gate's edges. An unsigned product pads with zeros, not its sign; -no_opt keeps the padding.
+# A 32x18 product is 50 bits, so r1 is exactly as wide as P. Each is refused, by the clock check
+# and by the keep check.
+synth_one second_other_clock_unsigned "" -no_opt
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 24 t:sdffre
+log_has second_other_clock_unsigned "1 x  its clock differs from the M register's"
+only_marked second_other_clock_unsigned "M register cannot be absorbed (its clock differs from the output register's)"
+
+synth_one second_kept_unsigned "" -no_opt
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 24 t:sdffre
+log_has second_kept_unsigned "1 x  it carries keep or a non-zero init"
+only_marked second_kept_unsigned "the output flop carries keep or a non-zero init"
+
+synth_one second_other_clock_full_width
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 50 t:sdffre
+log_has second_other_clock_full_width "1 x  its clock differs from the M register's"
+only_marked second_other_clock_full_width "M register cannot be absorbed (its clock differs from the output register's)"
+
+synth_one second_kept_full_width
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 50 t:sdffre
+log_has second_kept_full_width "1 x  it carries keep or a non-zero init"
+only_marked second_kept_full_width "the output flop carries keep or a non-zero init"
