@@ -159,3 +159,15 @@ static bool dspv4_two_stage_one_clock(const SigMap &sigmap, const Dspv4Note &not
                                           log_id(mul));
                        });
 }
+
+// B4. In the two-stage shape the second register goes in the P bank, which cannot hold a keep or a
+// non-zero power-up value.
+static bool dspv4_second_register_plain(const SigMap &sigmap, const Dspv4Note &note, RTLIL::Cell *mul, RTLIL::Cell *add, RTLIL::Cell *first,
+                                        RTLIL::Cell *second)
+{
+    bool plain = !dspv4_flop_attrs_block(second) || !dspv4_two_stage(sigmap, mul, add, first, second);
+    return dspv4_guard(plain, note, {{second, "it carries keep or a non-zero init"}}, [&] {
+        return stringf("  %s: not fused -- the output flop carries keep or a non-zero init, which the DSP's P register cannot express",
+                       log_id(mul));
+    });
+}

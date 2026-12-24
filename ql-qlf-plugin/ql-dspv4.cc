@@ -1958,7 +1958,9 @@ struct QlDspV4Pass : public Pass {
                 refuse(c, "adder: it is marked keep");
                 return false;
             }
-        if (ff_cell != nullptr && dspv4_flop_attrs_block(ff_cell)) {
+        // The two-stage shape's second register never gets here with these: the
+        // pattern's B4 filter (dspv4_second_register_plain) refuses it.
+        if (ff2_cell == nullptr && ff_cell != nullptr && dspv4_flop_attrs_block(ff_cell)) {
             log_debug("  %s: not fused -- the output flop carries keep or a "
                       "non-zero init, which the DSP's P register cannot "
                       "express\n",

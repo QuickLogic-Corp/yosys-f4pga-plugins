@@ -113,3 +113,57 @@ registers_named second_other_clock_first_init 2
 synth_one second_other_clock_first_reset
 select -assert-count 64 t:sdffre
 registers_named second_other_clock_first_reset 2
+
+# B4: keep on r2's output wire. The P bank cannot hold it. The cell takes r1 in its P bank; r2
+# stays in fabric with its reason.
+synth_one second_kept
+log_has second_kept "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 32 t:sdffre
+log_has second_kept "1 x  it carries keep or a non-zero init"
+only_marked second_kept "the output flop carries keep or a non-zero init"
+
+# B4: keep on r2's cell.
+synth_one second_cell_kept {yosys proc; yosys setattr -set keep 1 w:r2 %ci:+\[Q\] w:r2 %d}
+log_has second_cell_kept "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 32 t:sdffre
+log_has second_cell_kept "1 x  it carries keep or a non-zero init"
+only_marked second_cell_kept "the output flop carries keep or a non-zero init"
+
+# B4: r2 has a power-up value.
+synth_one second_init
+log_has second_init "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 32 t:sdffre
+log_has second_init "1 x  it carries keep or a non-zero init"
+only_marked second_init "the output flop carries keep or a non-zero init"
+
+# B4, through the gate's padding.
+synth_one second_kept_padded "" -no_opt
+log_has second_kept_padded "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 24 t:sdffre
+log_has second_kept_padded "1 x  it carries keep or a non-zero init"
+only_marked second_kept_padded "the output flop carries keep or a non-zero init"
+
+# The gate's part 3 fails, so B4 does not fire: r2 keeps the reason emit() gives it, and the cell
+# takes r1.
+synth_one second_kept_bad_pad
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+log_has second_kept_bad_pad "1 x  the bits above the first register are not an extension of it"
+log_lacks second_kept_bad_pad "it carries keep or a non-zero init"
+
+# B4 plus a defect on r1: both registers stay in fabric, and r1 stays named. With a power-up value
+# r1's reason reads like r2's, so the block counts registers; with a reset it has its own text.
+synth_one second_kept_first_init
+select -assert-count 64 t:sdffre
+registers_named second_kept_first_init 2
+
+synth_one second_kept_first_reset
+select -assert-count 64 t:sdffre
+log_has second_kept_first_reset "it resets to a non-zero value"
