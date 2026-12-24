@@ -49,3 +49,24 @@ select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
 select -assert-count 1 t:QL_DSP4_C_DFFRE_50
 log_has sum_read_twice "1 x  adder: the first sum has other readers, so this adder cannot join the cell"
 only_marked sum_read_twice "the first adder's sum has"
+
+# A 51-bit product: the narrowest the P port cannot hold. The split pass then takes it in two cells.
+synth_one mul_51
+select -assert-count 2 t:QL_DSP4_MULT
+log_has mul_51 "1 x  multiply: its 51-bit result exceeds the 50-bit P port"
+only_marked mul_51 "not fused -- 51-bit result exceeds the 50-bit P port"
+
+# A 50-bit C plus a product carries into bit 50. The adder stays in fabric, with all 51 bits.
+synth_one add_51
+log_has add_51 "modes inferred: MULT x1"
+select -assert-count 51 t:adder_carry
+log_has add_51 "1 x  adder: its 51-bit result exceeds the 50-bit P port"
+only_marked add_51 "not fused -- 51-bit result exceeds the 50-bit P port"
+
+# The second adder makes the 51-bit result. Both adders stay in fabric: the second, then the
+# first in the next offer.
+synth_one acc_c_51
+log_has acc_c_51 "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
+log_has acc_c_51 "2 x  adder: its 51-bit result exceeds the 50-bit P port"
+only_marked acc_c_51 "not fused -- 51-bit result exceeds the 50-bit P port"

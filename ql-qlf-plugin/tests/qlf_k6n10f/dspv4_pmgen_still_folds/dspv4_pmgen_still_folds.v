@@ -9,6 +9,8 @@
 //   adder_m    mul -> reg -> add: an M register that is allowed in (power-up value 0)
 //   acc_50     a 50-bit accumulator: exactly the P port
 //   mul_50     a 32x18 multiply: a 50-bit product, exactly the P port
+//   acc_c_50   s = a*b + p; p <= s + c at 50 bits: the second adder's result, exactly the P port
+//   acc_c_49   the same at 49 bits
 module two_stage (input clk, input signed [15:0] a, b, output signed [31:0] p);
   reg signed [31:0] r1 = 0;
   reg signed [31:0] r2 = 0;
@@ -53,4 +55,16 @@ endmodule
 
 module mul_50 (input signed [31:0] a, input signed [17:0] b, output signed [49:0] p);
   assign p = a * b;
+endmodule
+
+module acc_c_50 (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c, output reg signed [49:0] p);
+  wire signed [49:0] s = a * b + p;
+  always @(posedge clk)
+    if (rst) p <= 0; else p <= s + c;
+endmodule
+
+module acc_c_49 (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c, output reg signed [48:0] p);
+  wire signed [48:0] s = a * b + p;
+  always @(posedge clk)
+    if (rst) p <= 0; else p <= s + c;
 endmodule

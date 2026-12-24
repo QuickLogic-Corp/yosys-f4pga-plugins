@@ -1,4 +1,4 @@
-# dspv4_pmgen_still_folds -- six shapes that sit next to a refusal and must still fold.
+# dspv4_pmgen_still_folds -- shapes that sit next to a refusal and must still fold.
 # Each is synthesised on its own and asserted on its own log and netlist.
 yosys -import
 if { [info procs quicklogic_eqn] == {} } { plugin -i ql-qlf }
@@ -67,3 +67,13 @@ synth_one mul_50
 log_has mul_50 "modes inferred: MULT x1"
 select -assert-count 0 t:adder_carry
 nothing_left mul_50
+
+synth_one acc_c_50
+log_has acc_c_50 "modes inferred: MULT_ACC_C x1"
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+nothing_left acc_c_50
+
+synth_one acc_c_49
+log_has acc_c_49 "modes inferred: MULT_ACC_C x1"
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+nothing_left acc_c_49

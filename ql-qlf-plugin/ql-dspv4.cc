@@ -260,9 +260,9 @@ static int preadder_result_width(const RTLIL::Cell *preadd)
 //
 // The narrower-than-port direction is the only one that is safe. This used to
 // answer a wider `dst` with dst.extract(0, width), which silently left the top
-// bits of the design's net undriven; emit() now refuses that shape, and the
-// assert keeps it refused rather than letting a future caller reintroduce a
-// truncation no downstream check would catch.
+// bits of the design's net undriven; the pattern's offer check now refuses that
+// shape, and the assert keeps it refused rather than letting a future caller
+// reintroduce a truncation no downstream check would catch.
 static SigSpec dspv4_wide_out(RTLIL::Module *module, SigSpec dst, int width)
 {
     log_assert(GetSize(dst) <= width);
@@ -1688,13 +1688,43 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // The DSP produces 50 bits of P and nothing above it. A wider result
+    // has to be refused, not truncated: dspv4_wide_out takes the low
+    // DSPV4_P_WIDTH bits and leaves the rest of the design's net with no
+    // driver, which write_verilog renders as x and `check` does not flag.
+    // A 64-bit accumulator came out as
+    //   assign p = { 14'hxxxx, <acc>[49:0] };
+    // and reported one inferred cell and no problems.
+    //
+    // wreduce narrows most over-declared results before this pass, so what
+    // reaches here is a genuine one -- an accumulator's width cannot be
+    // reduced below what it accumulates, and bit 50 of a 50-bit C plus a
+    // product is a real carry.
+    //
+    // Refusing costs the fused shape, not the multiply: the matcher then
+    // offers the same product without the adder, so it still lands in a DSP
+    // and only the wide addition stays soft. Same trade as the C-operand
+    // guard in emit().
+    bool refuse_wide_result(const ql_dspv4_pm::state_ql_dspv4_t &st, const EarlyOffer &early)
+    {
+        int width = GetSize(early.dsp_result);
+        if (width <= DSPV4_P_WIDTH)
+            return false;
+        log_debug("[pm]   %s: not fused -- %d-bit result exceeds the %d-bit P "
+                  "port\n",
+                  log_id(st.mul), width, DSPV4_P_WIDTH);
+        refuse(early.out_cell, stringf("%s: its %d-bit result exceeds the %d-bit P port", early.out_cell == st.mul ? "multiply" : "adder",
+                                       width, DSPV4_P_WIDTH));
+        return true;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
     bool offer_refused(const ql_dspv4_pm::state_ql_dspv4_t &st)
     {
         const EarlyOffer early = resolve_offer_early(st);
-        return refuse_first_sum_readers(st, early);
+        return refuse_first_sum_readers(st, early) || refuse_wide_result(st, early);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1712,40 +1742,12 @@ struct QlDspV4Pass : public Pass {
         const bool feedback_on_add = early.feedback_on_add;
         const bool feedback = early.feedback;
         RTLIL::Cell *const acc_cell = early.acc_cell;
-        RTLIL::Cell *const out_cell = early.out_cell;
         const SigSpec &dsp_result = early.dsp_result;
 
         const char *mode_name = classify(pm, feedback, why);
 
-        // The DSP produces 50 bits of P and nothing above it. A wider result
-        // has to be refused, not truncated: dspv4_wide_out takes the low
-        // DSPV4_P_WIDTH bits and leaves the rest of the design's net with no
-        // driver, which write_verilog renders as x and `check` does not flag.
-        // A 64-bit accumulator came out as
-        //   assign p = { 14'hxxxx, <acc>[49:0] };
-        // and reported one inferred cell and no problems.
-        //
-        // wreduce narrows most over-declared results before this pass, so what
-        // reaches here is a genuine one -- an accumulator's width cannot be
-        // reduced below what it accumulates, and bit 50 of a 50-bit C plus a
-        // product is a real carry.
-        //
-        // Refusing costs the fused shape, not the multiply: the matcher then
-        // offers the same product without the adder, so it still lands in a DSP
-        // and only the wide addition stays soft. Same trade as the C-operand
-        // guard below.
-        if (GetSize(dsp_result) > DSPV4_P_WIDTH) {
-            log_debug("  %s: not fused -- %d-bit result exceeds the %d-bit P "
-                      "port\n",
-                      log_id(st.mul), GetSize(dsp_result), DSPV4_P_WIDTH);
-            refuse(out_cell, stringf("%s: its %d-bit result exceeds the %d-bit P port", out_cell == st.mul ? "multiply" : "adder",
-                                     GetSize(dsp_result), DSPV4_P_WIDTH));
-            return false;
-        }
-
-        // Written only after the result-width refusal above, and after the
-        // pattern's first-sum refusal: an offer either refuses names no
-        // result register.
+        // The pattern refuses an offer for its first sum or its result width
+        // before emit() runs, so such an offer names no result register.
         const LateOffer late = resolve_offer_late(st, early);
         write_refused_registers(late);
         RTLIL::Cell *const ff_cell = late.ff_cell;
