@@ -340,6 +340,8 @@ qlf_k6n10f-dspv4_mult_keep_verify = grep -q '1 x  adder: the product it reads is
 qlf_k6n10f-dspv4_mult_wide_verify = grep -q '1 x  multiply: its 80-bit result exceeds the 50-bit P port' qlf_k6n10f/dspv4_mult_wide/dspv4_mult_wide.log
 qlf_k6n10f-dspv4_mult_wide_regin_verify = grep -q '1 x  multiply: its 64-bit result exceeds the 50-bit P port' qlf_k6n10f/dspv4_mult_wide_regin/dspv4_mult_wide_regin.log
 qlf_k6n10f-dspv4_mult_wide_result_verify = grep -q '1 x  adder: its 64-bit result exceeds the 50-bit P port' qlf_k6n10f/dspv4_mult_wide_result/dspv4_mult_wide_result.log
+# The refused offer stops before it looks at `p`, so `p` gets no result-register reason.
+qlf_k6n10f-dspv4_mult_wide_result_verify += && ! grep -q 'it is wider than the P port' qlf_k6n10f/dspv4_mult_wide_result/dspv4_mult_wide_result.log
 qlf_k6n10f-dspv4_trunc_verify = grep -q '1 x  adder: the RTL cuts the product to 17 bits and reads above the cut' qlf_k6n10f/dspv4_trunc/dspv4_trunc.log
 # The accumulator over a cut product: its register is not on any DSP result,
 # so it must not be called "not offered" -- that line came from a losing offer.

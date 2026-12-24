@@ -1537,6 +1537,167 @@ struct QlDspV4Pass : public Pass {
         name = new_name;
     }
 
+    // Which adders an offer takes and what result it makes. Nothing here
+    // writes a reason, so emit() and the pattern's hook can both call it.
+    struct EarlyOffer {
+        bool feedback_on_add = false;
+        bool feedback_on_acc = false;
+        bool feedback = false;
+        RTLIL::Cell *acc_cell = nullptr;
+        RTLIL::Cell *out_cell = nullptr;
+        SigSpec dsp_result;
+    };
+
+    // Which result and M registers the offer takes. A result register it
+    // leaves out is listed in refused_registers, not written; the caller
+    // writes the list with write_refused_registers().
+    struct LateOffer {
+        RTLIL::Cell *ff_cell = nullptr;
+        RTLIL::Cell *ff2_cell = nullptr;
+        RTLIL::Cell *mff_cell = nullptr;
+        int read_width = 0;
+        std::vector<Dspv4Report> refused_registers;
+    };
+
+    EarlyOffer resolve_offer_early(const ql_dspv4_pm::state_ql_dspv4_t &st) const
+    {
+        EarlyOffer offer;
+
+        // A matched flop is an accumulator only when its output comes back
+        // round as an adder's other operand. Otherwise it is an ordinary
+        // pipeline register on the result, which the DSP's P register can hold
+        // just as well -- same register, different mode.
+        //
+        // With two adders the feedback can close on either one: Yosys keeps the
+        // RTL's bracketing, so `(a*b + p) + c` puts p on `add` and
+        // `p + (a*b + c)` puts it on `acc`. Both are A*B + P + C; the C
+        // selection in emit() reads which adder is free from these two flags.
+        offer.feedback_on_add = st.ff != nullptr && st.add != nullptr && st.ff->getPort(ID::Q) == st.add->getPort(st.add_ba);
+        offer.feedback_on_acc = st.ff != nullptr && st.acc != nullptr && st.ff->getPort(ID::Q) == st.acc->getPort(st.acc_ba);
+        offer.feedback = offer.feedback_on_add || offer.feedback_on_acc;
+
+        // The `acc` slot is the C adder of the three-input MULT_ACC_C shape,
+        // and that shape exists only when the chain ends in an accumulator
+        // flop. Without the flop, a second chained adder is an ordinary
+        // addition of its own: the DSP has one C port and no third input, so
+        // there is nowhere to put it.
+        //
+        // Gating it here rather than in the pattern is deliberate -- pmgen
+        // matches `acc` before `ff`, so the pattern cannot ask whether a flop
+        // followed. Leaving it ungated made a plain two-deep adder chain fail
+        // three ways at once: C was taken from the second adder (the wrong
+        // operand), the second addition was never expressed because classify()
+        // only reads `acc` under `ff`, and autoremove() deleted that adder
+        // anyway -- leaving its result net with no driver at all.
+        offer.acc_cell = offer.feedback ? st.acc : nullptr;
+        if (offer.acc_cell != nullptr) {
+            IdString acc_ab = st.acc_ba == ID::A ? ID::B : ID::A;
+            bool sum_signed = st.add->getParam(ID::A_SIGNED).as_bool();
+            if (!dspv4_extends_cleanly(sigmapper(offer.acc_cell->getPort(acc_ab)), sigmapper(st.add->getPort(ID::Y)), sum_signed))
+                offer.acc_cell = nullptr;
+        }
+
+        // Which cell's output this DSP actually produces.
+        offer.out_cell = offer.acc_cell != nullptr ? offer.acc_cell : st.add != nullptr ? st.add : st.mul;
+        offer.dsp_result = offer.out_cell->getPort(ID::Y);
+        return offer;
+    }
+
+    // Why `ff` cannot be the register on the offer's result, or nullptr when
+    // it can.
+    //
+    // `ff` is indexed against `acc` when `acc` matched, so discarding
+    // `acc` leaves `ff` sitting behind an adder this DSP does not
+    // implement. Keeping it then drove the *later* stage's net from a DSP
+    // computing the earlier stage -- a3*b + ma2_p never happened, p_out
+    // took ma2_p's value, and ma2_p itself was left with no driver.
+    //
+    // Testing D against the result rather than special-casing that shape
+    // keeps the rule true for every combination of the optional matches.
+    //
+    // D may be WIDER than the result, with padding above it -- the pattern
+    // allows that and this is where the padding is verified. Sound for the
+    // same reason as the M register: P is 50 bits and carries the same
+    // extension the design put on D.
+    const char *result_register_refusal(RTLIL::Cell *ff, const EarlyOffer &early) const
+    {
+        SigSpec d = sigmapper(ff->getPort(ID::D));
+        SigSpec res = sigmapper(early.dsp_result);
+        bool res_signed = early.out_cell->getParam(ID::A_SIGNED).as_bool() && early.out_cell->getParam(ID::B_SIGNED).as_bool();
+        SigBit pad = res_signed ? res[GetSize(res) - 1] : SigBit(State::S0);
+
+        if (GetSize(d) < GetSize(res) || d.extract(0, GetSize(res)) != res)
+            return "it does not register the DSP result";
+        if (GetSize(d) > DSPV4_P_WIDTH)
+            return "it is wider than the P port";
+        for (int i = GetSize(res); i < GetSize(d); i++)
+            if (d[i] != pad)
+                return res_signed ? "the bits above the result are not a sign extension of it" : "the bits above the result are not zero";
+        return nullptr;
+    }
+
+    LateOffer resolve_offer_late(const ql_dspv4_pm::state_ql_dspv4_t &st, const EarlyOffer &early) const
+    {
+        LateOffer offer;
+
+        // Absorb the flop only if what it registers is that result.
+        if (st.ff != nullptr) {
+            const char *refused = result_register_refusal(st.ff, early);
+            if (refused != nullptr)
+                offer.refused_registers.push_back({st.ff, refused});
+            else
+                offer.ff_cell = st.ff;
+        }
+
+        // Second output register stage: `mul -> reg -> reg` with no adder. The
+        // DSP has two register positions between the multiplier and P, so both
+        // stages come inside -- the first in M, the second in P. Phase 3 lists
+        // "output-register absorption beyond the single PREG stage" under Not
+        // attempted; this is that case for the depth the hardware has.
+        //
+        // Only without an adder: with one, both stages sit downstream of the ALU
+        // and M is upstream of it, so only P is reachable.
+        if (st.add == nullptr && early.acc_cell == nullptr && offer.ff_cell != nullptr && st.ff2 != nullptr) {
+            bool q_signed = early.out_cell->getParam(ID::A_SIGNED).as_bool() && early.out_cell->getParam(ID::B_SIGNED).as_bool();
+            if (dspv4_extends_cleanly(sigmapper(st.ff2->getPort(ID::D)), sigmapper(offer.ff_cell->getPort(ID::Q)), q_signed))
+                offer.ff2_cell = st.ff2;
+            else
+                offer.refused_registers.push_back({st.ff2, "the bits above the first register are not an extension of it"});
+        }
+
+        // The M register -- a flop between the multiply and the adder, held in
+        // QL_DSP4_M_DFFR_50 rather than left in fabric.
+        //
+        // Ignored when no adder matched: then the product register IS the result
+        // register and belongs in P, which ff_cell above already covers. Taking
+        // it here as well would double-absorb, because pmgen can hand the same
+        // cell to both `mff` and `ff` -- both index on the product.
+        offer.mff_cell = (st.add != nullptr) ? st.mff : nullptr;
+
+        // Reassign for the two-stage output shape: the flop `ff` matched becomes
+        // the M register and the second one becomes P. Everything downstream
+        // keys off ff_cell for P -- the PREG parameter, CEP, ACCRSTN, the result
+        // net, autoremove -- so swapping here means the rest of emit() needs no
+        // special case at all.
+        if (offer.ff2_cell != nullptr) {
+            offer.mff_cell = offer.ff_cell;
+            offer.ff_cell = offer.ff2_cell;
+        }
+
+        offer.read_width = GetSize(offer.ff_cell != nullptr ? offer.ff_cell->getPort(ID::Q) : early.dsp_result);
+        return offer;
+    }
+
+    // Note the result registers an offer leaves out. Unlike refuse_register(),
+    // these overwrite an earlier reason for the same register. They are
+    // tallied after the matcher has finished, and only for the ones still
+    // standing -- see the sweep in execute().
+    void write_refused_registers(const LateOffer &offer)
+    {
+        for (auto &report : offer.refused_registers)
+            refused_output_reg[report.cell] = report.reason;
+    }
+
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
     {
         auto &st = pm.st_ql_dspv4;
@@ -1576,41 +1737,14 @@ struct QlDspV4Pass : public Pass {
                 return false;
             }
 
-        // A matched flop is an accumulator only when its output comes back
-        // round as an adder's other operand. Otherwise it is an ordinary
-        // pipeline register on the result, which the DSP's P register can hold
-        // just as well -- same register, different mode.
-        //
-        // With two adders the feedback can close on either one: Yosys keeps the
-        // RTL's bracketing, so `(a*b + p) + c` puts p on `add` and
-        // `p + (a*b + c)` puts it on `acc`. Both are A*B + P + C; the C
-        // selection below reads which adder is free from these two flags.
-        bool feedback_on_add = st.ff != nullptr && st.add != nullptr && st.ff->getPort(ID::Q) == st.add->getPort(st.add_ba);
-        bool feedback_on_acc = st.ff != nullptr && st.acc != nullptr && st.ff->getPort(ID::Q) == st.acc->getPort(st.acc_ba);
-        bool feedback = feedback_on_add || feedback_on_acc;
+        const EarlyOffer early = resolve_offer_early(st);
+        const bool feedback_on_add = early.feedback_on_add;
+        const bool feedback = early.feedback;
+        RTLIL::Cell *const acc_cell = early.acc_cell;
+        RTLIL::Cell *const out_cell = early.out_cell;
+        const SigSpec &dsp_result = early.dsp_result;
 
         const char *mode_name = classify(pm, feedback, why);
-
-        // The `acc` slot is the C adder of the three-input MULT_ACC_C shape,
-        // and that shape exists only when the chain ends in an accumulator
-        // flop. Without the flop, a second chained adder is an ordinary
-        // addition of its own: the DSP has one C port and no third input, so
-        // there is nowhere to put it.
-        //
-        // Gating it here rather than in the pattern is deliberate -- pmgen
-        // matches `acc` before `ff`, so the pattern cannot ask whether a flop
-        // followed. Leaving it ungated made a plain two-deep adder chain fail
-        // three ways at once: C was taken from the second adder (the wrong
-        // operand), the second addition was never expressed because classify()
-        // only reads `acc` under `ff`, and autoremove() deleted that adder
-        // anyway -- leaving its result net with no driver at all.
-        RTLIL::Cell *acc_cell = feedback ? st.acc : nullptr;
-        if (acc_cell != nullptr) {
-            IdString acc_ab = st.acc_ba == ID::A ? ID::B : ID::A;
-            bool sum_signed = st.add->getParam(ID::A_SIGNED).as_bool();
-            if (!dspv4_extends_cleanly(sigmapper(acc_cell->getPort(acc_ab)), sigmapper(st.add->getPort(ID::Y)), sum_signed))
-                acc_cell = nullptr;
-        }
 
         // Absorbing `acc` makes the first adder's sum internal to the DSP, so it
         // must have exactly one reader -- `acc` itself. The pattern carries no
@@ -1629,10 +1763,6 @@ struct QlDspV4Pass : public Pass {
             refuse(acc_cell, "adder: the first sum has other readers, so this adder cannot join the cell");
             return false;
         }
-
-        // Which cell's output this DSP actually produces.
-        RTLIL::Cell *out_cell = acc_cell != nullptr ? acc_cell : st.add != nullptr ? st.add : st.mul;
-        SigSpec dsp_result = out_cell->getPort(ID::Y);
 
         // The DSP produces 50 bits of P and nothing above it. A wider result
         // has to be refused, not truncated: dspv4_wide_out takes the low
@@ -1660,85 +1790,13 @@ struct QlDspV4Pass : public Pass {
             return false;
         }
 
-        // Absorb the flop only if what it registers is that result.
-        //
-        // `ff` is indexed against `acc` when `acc` matched, so discarding
-        // `acc` leaves `ff` sitting behind an adder this DSP does not
-        // implement. Keeping it then drove the *later* stage's net from a DSP
-        // computing the earlier stage -- a3*b + ma2_p never happened, p_out
-        // took ma2_p's value, and ma2_p itself was left with no driver.
-        //
-        // Testing D against the result rather than special-casing that shape
-        // keeps the rule true for every combination of the optional matches.
-        //
-        // D may be WIDER than the result, with padding above it -- the pattern
-        // allows that and this is where the padding is verified. Sound for the
-        // same reason as the M register: P is 50 bits and carries the same
-        // extension the design put on D.
-        //
-        // refused_output_reg notes a register on this result that the DSP is
-        // not taking. It is tallied after the matcher has finished, and only
-        // for the ones still standing -- see the sweep in execute().
-        RTLIL::Cell *ff_cell = nullptr;
-        if (st.ff != nullptr) {
-            SigSpec d = sigmapper(st.ff->getPort(ID::D));
-            SigSpec res = sigmapper(dsp_result);
-            bool res_signed = out_cell->getParam(ID::A_SIGNED).as_bool() && out_cell->getParam(ID::B_SIGNED).as_bool();
-            SigBit pad = res_signed ? res[GetSize(res) - 1] : SigBit(State::S0);
-            const char *refused = nullptr;
-
-            if (GetSize(d) < GetSize(res) || d.extract(0, GetSize(res)) != res)
-                refused = "it does not register the DSP result";
-            else if (GetSize(d) > DSPV4_P_WIDTH)
-                refused = "it is wider than the P port";
-            else
-                for (int i = GetSize(res); i < GetSize(d); i++)
-                    if (d[i] != pad) {
-                        refused = res_signed ? "the bits above the result are not a sign extension of it" : "the bits above the result are not zero";
-                        break;
-                    }
-
-            if (refused != nullptr)
-                refused_output_reg[st.ff] = refused;
-            else
-                ff_cell = st.ff;
-        }
-
-        // Second output register stage: `mul -> reg -> reg` with no adder. The
-        // DSP has two register positions between the multiplier and P, so both
-        // stages come inside -- the first in M, the second in P. Phase 3 lists
-        // "output-register absorption beyond the single PREG stage" under Not
-        // attempted; this is that case for the depth the hardware has.
-        //
-        // Only without an adder: with one, both stages sit downstream of the ALU
-        // and M is upstream of it, so only P is reachable.
-        RTLIL::Cell *ff2_cell = (st.add == nullptr && acc_cell == nullptr && ff_cell != nullptr && st.ff2 != nullptr) ? st.ff2 : nullptr;
-        if (ff2_cell != nullptr) {
-            bool q_signed = out_cell->getParam(ID::A_SIGNED).as_bool() && out_cell->getParam(ID::B_SIGNED).as_bool();
-            if (!dspv4_extends_cleanly(sigmapper(ff2_cell->getPort(ID::D)), sigmapper(ff_cell->getPort(ID::Q)), q_signed)) {
-                refused_output_reg[ff2_cell] = "the bits above the first register are not an extension of it";
-                ff2_cell = nullptr;
-            }
-        }
-
-        // The M register -- a flop between the multiply and the adder, held in
-        // QL_DSP4_M_DFFR_50 rather than left in fabric.
-        //
-        // Ignored when no adder matched: then the product register IS the result
-        // register and belongs in P, which ff_cell above already covers. Taking
-        // it here as well would double-absorb, because pmgen can hand the same
-        // cell to both `mff` and `ff` -- both index on the product.
-        RTLIL::Cell *mff_cell = (st.add != nullptr) ? st.mff : nullptr;
-
-        // Reassign for the two-stage output shape: the flop `ff` matched becomes
-        // the M register and the second one becomes P. Everything downstream
-        // keys off ff_cell for P -- the PREG parameter, CEP, ACCRSTN, the result
-        // net, autoremove -- so swapping here means the rest of emit() needs no
-        // special case at all.
-        if (ff2_cell != nullptr) {
-            mff_cell = ff_cell;
-            ff_cell = ff2_cell;
-        }
+        // Written only after the two refusals above: an offer they refuse
+        // names no result register.
+        const LateOffer late = resolve_offer_late(st, early);
+        write_refused_registers(late);
+        RTLIL::Cell *const ff_cell = late.ff_cell;
+        RTLIL::Cell *const ff2_cell = late.ff2_cell;
+        RTLIL::Cell *const mff_cell = late.mff_cell;
 
         // The M register's Q vanishes inside the DSP in the two-stage shape, so
         // a `keep` on it has to refuse the absorption the same way `keep` on the
@@ -1759,7 +1817,7 @@ struct QlDspV4Pass : public Pass {
         // bits of its operands.
         int full_product = st.mul->getParam(ID::A_WIDTH).as_int() + st.mul->getParam(ID::B_WIDTH).as_int();
         int kept = GetSize(st.mul->getPort(ID::Y));
-        int read = GetSize(ff_cell != nullptr ? ff_cell->getPort(ID::Q) : dsp_result);
+        int read = late.read_width;
         if (kept < full_product && read > kept) {
             log_debug("  %s: not fused -- the RTL keeps %d of %d product bits "
                       "but reads the %d-bit result above that cut\n",
