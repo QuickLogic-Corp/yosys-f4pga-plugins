@@ -1927,6 +1927,10 @@ struct QlDspV4Pass : public Pass {
             log_assert(!dspv4_sig_kept(mff_cell->getPort(ID::Q)));
             log_assert(!dspv4_flop_attrs_block(ff_cell));
         }
+        // The pattern's offer check refuses both. Past it, a null mode crashes
+        // and feedback without the P register folds a wrong netlist silently.
+        log_assert(mode_name != nullptr);
+        log_assert(!feedback || ff_cell != nullptr);
 
         // Diagnostic for the case the pattern's M register checks cannot see:
         // pmgen never offered an M register at all. Without this the pass is
