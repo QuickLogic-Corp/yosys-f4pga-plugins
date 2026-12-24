@@ -260,9 +260,11 @@ static int preadder_result_width(const RTLIL::Cell *preadd)
 //
 // The narrower-than-port direction is the only one that is safe. This used to
 // answer a wider `dst` with dst.extract(0, width), which silently left the top
-// bits of the design's net undriven; the pattern's offer check now refuses that
-// shape, and the assert keeps it refused rather than letting a future caller
-// reintroduce a truncation no downstream check would catch.
+// bits of the design's net undriven. The pattern's offer check now refuses an
+// offer whose result is wider than the port, and resolve_offer_late() leaves
+// out a first result register that is wider. A second result register is not
+// checked for width, so the assert is what stops one: it fails loudly rather
+// than reintroduce a truncation no downstream check would catch.
 static SigSpec dspv4_wide_out(RTLIL::Module *module, SigSpec dst, int width)
 {
     log_assert(GetSize(dst) <= width);
@@ -1689,12 +1691,12 @@ struct QlDspV4Pass : public Pass {
     }
 
     // The DSP produces 50 bits of P and nothing above it. A wider result
-    // has to be refused, not truncated: dspv4_wide_out takes the low
-    // DSPV4_P_WIDTH bits and leaves the rest of the design's net with no
+    // has to be refused, not truncated. dspv4_wide_out used to take the low
+    // DSPV4_P_WIDTH bits and leave the rest of the design's net with no
     // driver, which write_verilog renders as x and `check` does not flag.
     // A 64-bit accumulator came out as
     //   assign p = { 14'hxxxx, <acc>[49:0] };
-    // and reported one inferred cell and no problems.
+    // and reported one inferred cell and no problems. It now asserts instead.
     //
     // wreduce narrows most over-declared results before this pass, so what
     // reaches here is a genuine one -- an accumulator's width cannot be
