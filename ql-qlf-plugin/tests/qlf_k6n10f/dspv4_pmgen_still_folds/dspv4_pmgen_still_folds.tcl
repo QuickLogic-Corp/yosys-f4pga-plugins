@@ -81,6 +81,11 @@ synth_one adder_padded -no_opt
 log_has adder_padded "modes inferred: MULT_ADD_C x1"
 nothing_left adder_padded
 
+# The same, unsigned: the extra bit is zero.
+synth_one adder_padded_unsigned -no_opt
+log_has adder_padded_unsigned "modes inferred: MULT_ADD_C x1"
+nothing_left adder_padded_unsigned
+
 synth_one acc_50
 log_has acc_50 "modes inferred: MULT_ACC x1"
 nothing_left acc_50
