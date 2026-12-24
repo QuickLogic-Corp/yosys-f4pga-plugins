@@ -1764,23 +1764,6 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
-    // True when the M register's bits above the product are the padding the
-    // M bank would add itself: the product's sign when both operands are
-    // signed, zero otherwise. wreduce narrows a multiply whose top bits nothing
-    // reads but leaves the register at its declared width, so D can be the
-    // product with padding on top -- see docs/dspv4-mreg-product-width.md. The
-    // pattern checked that the product sits in D's low bits.
-    bool m_register_pads_product(RTLIL::Cell *mul, RTLIL::Cell *mff)
-    {
-        SigSpec d = sigmapper(mff->getPort(ID::D));
-        SigSpec y = sigmapper(mul->getPort(ID::Y));
-        SigBit pad = dspv4_result_signed(mul) ? y[GetSize(y) - 1] : SigBit(State::S0);
-        for (int i = GetSize(y); i < GetSize(d); i++)
-            if (d[i] != pad)
-                return false;
-        return true;
-    }
-
     // Why the M register cannot go in the M bank, or null when it can.
     const char *m_register_refusal(const ql_dspv4_pm::state_ql_dspv4_t &st, const LateOffer &late)
     {
@@ -1793,8 +1776,14 @@ struct QlDspV4Pass : public Pass {
         // not agree (M takes RSTN, P takes ACCRSTN); their clocks must.
         if (m_and_result_clocks_differ(late))
             return "its clock differs from the output register's";
-        if (!m_register_pads_product(st.mul, late.mff_cell))
-            return dspv4_result_signed(st.mul) ? "the bits above the product are not a sign extension of it" : "the bits above the product are not zero";
+        // wreduce narrows a multiply whose top bits nothing reads but leaves
+        // the register at its declared width, so D can be the product with
+        // padding on top -- see docs/dspv4-mreg-product-width.md. The M bank
+        // sign-extends, so that padding must be the product's sign, or zero
+        // when the product is unsigned.
+        bool product_signed = dspv4_result_signed(st.mul);
+        if (!dspv4_extends_cleanly(sigmapper(late.mff_cell->getPort(ID::D)), sigmapper(st.mul->getPort(ID::Y)), product_signed))
+            return product_signed ? "the bits above the product are not a sign extension of it" : "the bits above the product are not zero";
         return nullptr;
     }
 
