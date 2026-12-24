@@ -116,3 +116,7 @@ if { ![catch { exec grep -c {2 x  adder: accumulate with a subtract} synth.log }
 if { [catch { exec grep -c {adder: the RTL cuts the first sum to 36 bits and reads above the cut} synth.log } n] || $n < 1 } {
     error "synth.log does not name: adder: the RTL cuts the first sum to 36 bits and reads above the cut"
 }
+# narrow_inner's p register is not on the folded result, so it is named.
+if { [catch { exec grep -c {1 x  it does not register the DSP result} synth.log } n] || $n != 1 } {
+    error "expected p's register named once as not registering the DSP result, found $n"
+}
