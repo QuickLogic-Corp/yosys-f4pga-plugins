@@ -1604,46 +1604,15 @@ struct QlDspV4Pass : public Pass {
         return offer;
     }
 
-    // Why `ff` cannot be the register on the offer's result, or nullptr when
-    // it can.
-    //
-    // `ff` is indexed against `acc` when `acc` matched, so discarding
-    // `acc` leaves `ff` sitting behind an adder this DSP does not
-    // implement. Keeping it then drove the *later* stage's net from a DSP
-    // computing the earlier stage -- a3*b + ma2_p never happened, p_out
-    // took ma2_p's value, and ma2_p itself was left with no driver.
-    //
-    // Testing D against the result rather than special-casing that shape
-    // keeps the rule true for every combination of the optional matches.
-    //
-    // D may be WIDER than the result, with padding above it -- the pattern
-    // allows that and this is where the padding is verified. Sound for the
-    // same reason as the M register: P is 50 bits and carries the same
-    // extension the design put on D.
-    const char *result_register_refusal(RTLIL::Cell *ff, const EarlyOffer &early) const
-    {
-        SigSpec d = sigmapper(ff->getPort(ID::D));
-        SigSpec res = sigmapper(early.dsp_result);
-        bool res_signed = early.out_cell->getParam(ID::A_SIGNED).as_bool() && early.out_cell->getParam(ID::B_SIGNED).as_bool();
-        SigBit pad = res_signed ? res[GetSize(res) - 1] : SigBit(State::S0);
-
-        if (GetSize(d) < GetSize(res) || d.extract(0, GetSize(res)) != res)
-            return "it does not register the DSP result";
-        if (GetSize(d) > DSPV4_P_WIDTH)
-            return "it is wider than the P port";
-        for (int i = GetSize(res); i < GetSize(d); i++)
-            if (d[i] != pad)
-                return res_signed ? "the bits above the result are not a sign extension of it" : "the bits above the result are not zero";
-        return nullptr;
-    }
-
     LateOffer resolve_offer_late(const ql_dspv4_pm::state_ql_dspv4_t &st, const EarlyOffer &early) const
     {
         LateOffer offer;
 
+        bool result_signed = dspv4_result_signed(early.out_cell);
+
         // Absorb the flop only if what it registers is that result.
         if (st.ff != nullptr) {
-            const char *refused = result_register_refusal(st.ff, early);
+            const char *refused = dspv4_result_register_refusal(sigmapper, st.ff, early.dsp_result, result_signed);
             if (refused != nullptr)
                 offer.refused_registers.push_back({st.ff, refused});
             else
@@ -1659,8 +1628,7 @@ struct QlDspV4Pass : public Pass {
         // Only without an adder: with one, both stages sit downstream of the ALU
         // and M is upstream of it, so only P is reachable.
         if (st.add == nullptr && early.acc_cell == nullptr && offer.ff_cell != nullptr && st.ff2 != nullptr) {
-            bool q_signed = early.out_cell->getParam(ID::A_SIGNED).as_bool() && early.out_cell->getParam(ID::B_SIGNED).as_bool();
-            if (dspv4_extends_cleanly(sigmapper(st.ff2->getPort(ID::D)), sigmapper(offer.ff_cell->getPort(ID::Q)), q_signed))
+            if (dspv4_second_register_extends(sigmapper, offer.ff_cell, st.ff2, result_signed))
                 offer.ff2_cell = st.ff2;
             else
                 offer.refused_registers.push_back({st.ff2, "the bits above the first register are not an extension of it"});

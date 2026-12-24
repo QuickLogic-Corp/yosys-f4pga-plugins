@@ -118,21 +118,62 @@ static bool dspv4_flop_unclaimed(const pool<RTLIL::Cell *> *absorbed, RTLIL::Cel
                        [&] { return stringf("  %s: not fused -- flop %s is already absorbed by another DSP", log_id(mul), log_id(flop)); });
 }
 
-// True when emit() takes `first` into the M bank and `second` into P: the two-stage shape. These are
-// emit()'s own conditions (resolve_offer_late): no adder; `first` registers the product, no wider
-// than P, with only the product's sign (or zero) above it; `second` registers `first` the same way.
-// A check on `ff2` that fires only under this refuses only offers emit() would take as two stages.
-// `sigmap` is the matcher's. The pass's sigmapper gives the same answer: both are built from the
-// same module state, and neither changes during the run.
+// True when the DSP's result is signed: both operands of the cell that makes it are signed.
+static bool dspv4_result_signed(RTLIL::Cell *out_cell)
+{
+    return out_cell->getParam(ID::A_SIGNED).as_bool() && out_cell->getParam(ID::B_SIGNED).as_bool();
+}
+
+// Why `ff` cannot be the register on `result`, or nullptr when it can.
+//
+// `ff` is indexed against `acc` when `acc` matched, so discarding
+// `acc` leaves `ff` sitting behind an adder this DSP does not
+// implement. Keeping it then drove the *later* stage's net from a DSP
+// computing the earlier stage -- a3*b + ma2_p never happened, p_out
+// took ma2_p's value, and ma2_p itself was left with no driver.
+//
+// Testing D against the result rather than special-casing that shape
+// keeps the rule true for every combination of the optional matches.
+//
+// D may be WIDER than the result, with padding above it -- the pattern
+// allows that and this is where the padding is verified. Sound for the
+// same reason as the M register: P is 50 bits and carries the same
+// extension the design put on D.
+static const char *dspv4_result_register_refusal(const SigMap &sigmap, RTLIL::Cell *ff, const SigSpec &result, bool result_signed)
+{
+    SigSpec d = sigmap(ff->getPort(ID::D));
+    SigSpec res = sigmap(result);
+    SigBit pad = result_signed ? res[GetSize(res) - 1] : SigBit(State::S0);
+
+    if (GetSize(d) < GetSize(res) || d.extract(0, GetSize(res)) != res)
+        return "it does not register the DSP result";
+    if (GetSize(d) > DSPV4_P_WIDTH)
+        return "it is wider than the P port";
+    for (int i = GetSize(res); i < GetSize(d); i++)
+        if (d[i] != pad)
+            return result_signed ? "the bits above the result are not a sign extension of it" : "the bits above the result are not zero";
+    return nullptr;
+}
+
+// True when `second` registers `first`'s output, with only its sign (or zero) above it.
+static bool dspv4_second_register_extends(const SigMap &sigmap, RTLIL::Cell *first, RTLIL::Cell *second, bool result_signed)
+{
+    return dspv4_extends_cleanly(sigmap(second->getPort(ID::D)), sigmap(first->getPort(ID::Q)), result_signed);
+}
+
+// True when emit() takes `first` into the M bank and `second` into P: the two-stage shape. It calls
+// the two functions resolve_offer_late() calls, on the inputs that function has when there is no
+// adder: the product is the result, and the multiply makes it. A check on `ff2` that fires only
+// under this refuses only offers emit() would take as two stages. `sigmap` is the matcher's. The
+// pass's sigmapper gives the same answer: both are built from the same module state, and neither
+// changes during the run.
 static bool dspv4_two_stage(const SigMap &sigmap, RTLIL::Cell *mul, RTLIL::Cell *add, RTLIL::Cell *first, RTLIL::Cell *second)
 {
     if (add != nullptr)
         return false;
-    bool product_signed = mul->getParam(ID::A_SIGNED).as_bool() && mul->getParam(ID::B_SIGNED).as_bool();
-    SigSpec first_d = sigmap(first->getPort(ID::D));
-    if (GetSize(first_d) > DSPV4_P_WIDTH || !dspv4_extends_cleanly(first_d, sigmap(mul->getPort(ID::Y)), product_signed))
-        return false;
-    return dspv4_extends_cleanly(sigmap(second->getPort(ID::D)), sigmap(first->getPort(ID::Q)), product_signed);
+    bool product_signed = dspv4_result_signed(mul);
+    return dspv4_result_register_refusal(sigmap, first, mul->getPort(ID::Y), product_signed) == nullptr &&
+           dspv4_second_register_extends(sigmap, first, second, product_signed);
 }
 
 // B2. In the two-stage shape the first register's output exists only inside the DSP, so a `keep`
