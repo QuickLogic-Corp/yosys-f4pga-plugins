@@ -79,19 +79,25 @@ struct Dspv4Report {
 // The pass's refuse() or refuse_register(), as the pattern's udata holds it.
 using Dspv4Note = std::function<void(RTLIL::Cell *, std::string)>;
 
-// Returns `cond`. When it is false, prints the line and tells `note` the reason for each cell, so a
-// check that moved into the pattern still names every cell it names in emit(). The line carries a
-// fixed "[pm] " marker; the test comparison strips it. `note` is note_refusal or
-// note_register_refusal, and may be empty. `debug_line` is called only when `cond` is false: a
-// filter runs once per candidate per path, and log_id() keeps a copy of each name until the pass
-// ends.
-static bool dspv4_guard(bool cond, const Dspv4Note &note, const std::vector<Dspv4Report> &reports, const std::function<std::string()> &debug_line)
+// What a refusing check says: one debug line, and a reason for each cell it names.
+struct Dspv4Refusal {
+    std::string debug_line;
+    std::vector<Dspv4Report> reports;
+};
+
+// Returns `cond`. When it is false, prints the refusal's line and tells `note` the reason for each
+// cell, so a check that moved into the pattern still names every cell it named in emit(). The
+// line carries a fixed "[pm] " marker; the test comparison strips it. `note` is note_refusal or
+// note_register_refusal, and may be empty. `refusal` is called only when `cond` is false: a filter
+// runs once per candidate per path, and log_id() keeps a copy of each name until the pass ends.
+static bool dspv4_guard(bool cond, const Dspv4Note &note, const std::function<Dspv4Refusal()> &refusal)
 {
     if (cond)
         return true;
-    log_debug("[pm] %s\n", debug_line().c_str());
+    Dspv4Refusal said = refusal();
+    log_debug("[pm] %s\n", said.debug_line.c_str());
     if (note)
-        for (auto &report : reports)
+        for (auto &report : said.reports)
             note(report.cell, report.reason);
     return false;
 }
@@ -114,8 +120,9 @@ static bool dspv4_guard(bool cond, const Dspv4Note &note, const std::vector<Dspv
 static bool dspv4_flop_unclaimed(const pool<RTLIL::Cell *> *absorbed, RTLIL::Cell *mul, RTLIL::Cell *flop)
 {
     bool unclaimed = absorbed == nullptr || !absorbed->count(flop);
-    return dspv4_guard(unclaimed, nullptr, {},
-                       [&] { return stringf("  %s: not fused -- flop %s is already absorbed by another DSP", log_id(mul), log_id(flop)); });
+    return dspv4_guard(unclaimed, nullptr, [&] {
+        return Dspv4Refusal{stringf("  %s: not fused -- flop %s is already absorbed by another DSP", log_id(mul), log_id(flop)), {}};
+    });
 }
 
 // True when the DSP's result is signed: both operands of the cell that makes it are signed.
@@ -183,8 +190,10 @@ static bool dspv4_first_register_unkept(const SigMap &sigmap, const Dspv4Note &n
                                         RTLIL::Cell *second)
 {
     bool unkept = !dspv4_sig_kept(first->getPort(ID::Q)) || !dspv4_two_stage(sigmap, mul, add, first, second);
-    return dspv4_guard(unkept, note, {{first, "its output is marked keep"}},
-                       [&] { return stringf("  %s: not fused -- the first output register's value is marked keep", log_id(mul)); });
+    return dspv4_guard(unkept, note, [&] {
+        return Dspv4Refusal{stringf("  %s: not fused -- the first output register's value is marked keep", log_id(mul)),
+                            {{first, "its output is marked keep"}}};
+    });
 }
 
 // B6. The M and P banks share one clock pin, so in the two-stage shape both registers must be on
@@ -193,12 +202,12 @@ static bool dspv4_two_stage_one_clock(const SigMap &sigmap, const Dspv4Note &not
                                       RTLIL::Cell *second)
 {
     bool one_clock = sigmap(first->getPort(ID::CLK)) == sigmap(second->getPort(ID::CLK)) || !dspv4_two_stage(sigmap, mul, add, first, second);
-    return dspv4_guard(one_clock, note,
-                       {{first, "its clock differs from the output register's"}, {second, "its clock differs from the M register's"}}, [&] {
-                           return stringf("  %s: not fused -- M register cannot be absorbed (its clock differs from the output "
-                                          "register's), and the adder reads it",
-                                          log_id(mul));
-                       });
+    return dspv4_guard(one_clock, note, [&] {
+        return Dspv4Refusal{stringf("  %s: not fused -- M register cannot be absorbed (its clock differs from the output register's), "
+                                    "and the adder reads it",
+                                    log_id(mul)),
+                            {{first, "its clock differs from the output register's"}, {second, "its clock differs from the M register's"}}};
+    });
 }
 
 // B4. In the two-stage shape the second register goes in the P bank, which cannot hold a keep or a
@@ -207,8 +216,9 @@ static bool dspv4_second_register_plain(const SigMap &sigmap, const Dspv4Note &n
                                         RTLIL::Cell *second)
 {
     bool plain = !dspv4_flop_attrs_block(second) || !dspv4_two_stage(sigmap, mul, add, first, second);
-    return dspv4_guard(plain, note, {{second, "it carries keep or a non-zero init"}}, [&] {
-        return stringf("  %s: not fused -- the output flop carries keep or a non-zero init, which the DSP's P register cannot express",
-                       log_id(mul));
+    return dspv4_guard(plain, note, [&] {
+        return Dspv4Refusal{
+          stringf("  %s: not fused -- the output flop carries keep or a non-zero init, which the DSP's P register cannot express", log_id(mul)),
+          {{second, "it carries keep or a non-zero init"}}};
     });
 }
