@@ -1739,6 +1739,15 @@ struct QlDspV4Pass : public Pass {
         RTLIL::Cell *const ff2_cell = late.ff2_cell;
         RTLIL::Cell *const mff_cell = late.mff_cell;
 
+        // The pattern's two-stage filters refuse these before emit() runs. If
+        // one gets here, their gate (dspv4_two_stage) no longer matches
+        // resolve_offer_late(), and emit() would fold registers it must refuse.
+        if (ff2_cell != nullptr) {
+            log_assert(sigmapper(mff_cell->getPort(ID::CLK)) == sigmapper(ff_cell->getPort(ID::CLK)));
+            log_assert(!dspv4_sig_kept(mff_cell->getPort(ID::Q)));
+            log_assert(!dspv4_flop_attrs_block(ff_cell));
+        }
+
         // The DSP has no truncation between its multiplier and its ALU. When the
         // RTL keeps fewer product bits than the operands make and then reads the
         // result above that cut, the hardware fills those bits from the full
