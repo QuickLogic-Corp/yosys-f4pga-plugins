@@ -309,3 +309,29 @@ select -assert-count 1 t:QL_DSP4_C_DFFRE_50
 select -assert-count 50 t:adder_carry
 log_has acc_sub_c "1 x  adder: accumulate with a subtract and a C term has no control word"
 only_marked acc_sub_c "not fused -- accumulate with a subtract and a C term has no control word"
+
+# The RTL keeps the product, and folding the adder would delete it. The adder stays in fabric.
+synth_one product_kept
+log_has product_kept "modes inferred: MULT x1"
+select -assert-count 35 t:adder_carry
+log_has product_kept "1 x  adder: the product it reads is marked keep"
+only_marked product_kept "the product is marked keep"
+
+# Two defects: p registers the second sum, not the cell's result, and the product is kept. Only
+# the offer that holds p names it, so the check must not hide that reason.
+synth_one product_kept_wrong_reg
+log_has product_kept_wrong_reg "modes inferred: MULT x1"
+log_has product_kept_wrong_reg "1 x  it does not register the DSP result"
+log_has product_kept_wrong_reg "1 x  adder: the product it reads is marked keep"
+registers_named product_kept_wrong_reg 1
+only_marked product_kept_wrong_reg "the product is marked keep"
+
+# Two defects: the accumulator subtracts and adds C, and the product is kept. The control-word
+# check runs first and names both adders. Only that offer holds the second adder, so this check
+# must not hide that reason.
+synth_one product_kept_acc_sub_c
+log_has product_kept_acc_sub_c "modes inferred: MULT x1"
+select -assert-count 50 t:adder_carry
+log_has product_kept_acc_sub_c "2 x  adder: accumulate with a subtract and a C term has no control word"
+log_lacks product_kept_acc_sub_c "adder: the product it reads is marked keep"
+only_marked product_kept_acc_sub_c "the product is marked keep"

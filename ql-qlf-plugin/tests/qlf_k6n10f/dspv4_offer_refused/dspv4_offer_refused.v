@@ -41,6 +41,11 @@
 //                           p <= {u[49], u}: p reads back into the adder and is wider than the P
 //                           port
 //   acc_sub_c               s = p - a*b; p <= s + c: an accumulator that subtracts and adds C
+//   product_kept            (* keep *) prod = a*b; p = prod + c
+//   product_kept_wrong_reg  (* keep *) prod = a*b; s = prod + c; p <= s + d: p registers the
+//                           second sum, not the cell's result
+//   product_kept_acc_sub_c  (* keep *) prod = a*b; s = p - prod; p <= s + c: an accumulator that
+//                           subtracts and adds C
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -250,6 +255,26 @@ endmodule
 
 module acc_sub_c (input clk, rst, input signed [15:0] a, b, input signed [33:0] c, output reg signed [49:0] p);
   wire signed [49:0] s = p - a * b;
+  always @(posedge clk)
+    if (rst) p <= 0; else p <= s + c;
+endmodule
+
+module product_kept (input signed [15:0] a, b, input signed [33:0] c, output signed [34:0] p);
+  (* keep *) wire signed [31:0] prod = a * b;
+  assign p = prod + c;
+endmodule
+
+module product_kept_wrong_reg (input clk, input signed [15:0] a, b, input signed [33:0] c, input signed [34:0] d,
+                               output reg signed [35:0] p);
+  (* keep *) wire signed [31:0] prod = a * b;
+  wire signed [34:0] s = prod + c;
+  always @(posedge clk) p <= s + d;
+endmodule
+
+module product_kept_acc_sub_c (input clk, rst, input signed [15:0] a, b, input signed [33:0] c,
+                               output reg signed [49:0] p);
+  (* keep *) wire signed [31:0] prod = a * b;
+  wire signed [49:0] s = p - prod;
   always @(posedge clk)
     if (rst) p <= 0; else p <= s + c;
 endmodule

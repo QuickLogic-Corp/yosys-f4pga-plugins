@@ -1864,6 +1864,17 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // Folding the adder deletes the product's net, which the RTL asked to
+    // keep. The multiply still lands in a DSP; only the adder stays out.
+    bool refuse_kept_product(const ql_dspv4_pm::state_ql_dspv4_t &st)
+    {
+        if (st.add == nullptr || !dspv4_sig_kept(st.mul->getPort(ID::Y)))
+            return false;
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- the product is marked keep\n", log_id(st.mul));
+        refuse(st.add, "adder: the product it reads is marked keep");
+        return true;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
@@ -1879,7 +1890,7 @@ struct QlDspV4Pass : public Pass {
         write_refused_registers(late);
         return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late) || refuse_m_register(st, late) ||
                refuse_adder_operand_padding(st) || refuse_feedback_without_register(st, early, late) ||
-               refuse_no_control_word(st, early);
+               refuse_no_control_word(st, early) || refuse_kept_product(st);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1943,15 +1954,11 @@ struct QlDspV4Pass : public Pass {
         }
 
         // What the RTL asked to keep. Each fusion step deletes the net between
-        // the two cells it joins, so the check is per step: `add` consumes the
-        // product, `acc` consumes `add`'s sum, and an absorbed flop consumes
-        // whichever of them produced the result. Refusing here degrades the
-        // shape by one step instead of pushing the multiply to fabric.
-        if (st.add != nullptr && dspv4_sig_kept(st.mul->getPort(ID::Y))) {
-            log_debug("  %s: not fused -- the product is marked keep\n", log_id(st.mul));
-            refuse(st.add, "adder: the product it reads is marked keep");
-            return false;
-        }
+        // the two cells it joins, so the check is per step: `acc` consumes
+        // `add`'s sum, and an absorbed flop consumes whichever of them produced
+        // the result. The pattern's offer check covers the product `add`
+        // consumes. Refusing here degrades the shape by one step instead of
+        // pushing the multiply to fabric.
         if (acc_cell != nullptr && dspv4_sig_kept(st.add->getPort(ID::Y))) {
             log_debug("  %s: not fused -- the first sum is marked keep\n", log_id(st.mul));
             refuse(acc_cell, "adder: the first sum it reads is marked keep");
