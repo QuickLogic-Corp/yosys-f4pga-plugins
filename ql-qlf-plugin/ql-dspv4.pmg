@@ -342,7 +342,9 @@ match ff2
 endmatch
 
 code
-    if (offer_refused && offer_refused())
+    // The pass sets this hook on every matcher. Unset, every offer would pass unchecked.
+    log_assert(offer_refused != nullptr);
+    if (offer_refused())
         reject;
     accept;
 endcode
