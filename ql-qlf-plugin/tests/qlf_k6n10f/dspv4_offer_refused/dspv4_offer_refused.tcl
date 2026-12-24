@@ -127,3 +127,12 @@ log_has product_cut_bad_second "1 x  the bits above the first register are not a
 log_has product_cut_bad_second "1 x  the RTL cuts the product to 17 bits and it reads above the cut"
 registers_named product_cut_bad_second 2
 only_marked product_cut_bad_second "product bits but reads"
+
+# The RTL keeps 36 of the 37 first-sum bits, then accumulates at 50. The cell takes a*b + c; the
+# accumulating adder and p stay in fabric.
+synth_one first_sum_cut
+log_has first_sum_cut "modes inferred: MULT_ADD_C x1"
+select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 50 t:adder_carry
+log_has first_sum_cut "1 x  adder: the RTL cuts the first sum to 36 bits and reads above the cut"
+only_marked first_sum_cut "first-sum bits but reads"

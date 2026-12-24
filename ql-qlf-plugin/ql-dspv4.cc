@@ -1741,6 +1741,27 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // The same cut one adder later. With `acc` absorbed the first sum is
+    // internal to the DSP and added at full width; an RTL that kept it
+    // narrower wrapped there, then sign-extended. A sum no wider than its
+    // operands plus one bit cannot have wrapped, so only a genuine cut is
+    // refused.
+    bool refuse_first_sum_cut(const ql_dspv4_pm::state_ql_dspv4_t &st, const EarlyOffer &early, const LateOffer &late)
+    {
+        if (early.acc_cell == nullptr)
+            return false;
+        int full_sum = std::max(st.add->getParam(ID::A_WIDTH).as_int(), st.add->getParam(ID::B_WIDTH).as_int()) + 1;
+        int kept_sum = GetSize(st.add->getPort(ID::Y));
+        int read = late.read_width;
+        if (kept_sum >= full_sum || read <= kept_sum)
+            return false;
+        log_debug("[pm]   %s: not fused -- the RTL keeps %d of %d first-sum "
+                  "bits but reads the %d-bit result above that cut\n",
+                  log_id(st.mul), kept_sum, full_sum, read);
+        refuse(early.acc_cell, stringf("adder: the RTL cuts the first sum to %d bits and reads above the cut", kept_sum));
+        return true;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
@@ -1754,7 +1775,7 @@ struct QlDspV4Pass : public Pass {
         // below, so an offer they refuse still names its left-out registers.
         const LateOffer late = resolve_offer_late(st, early);
         write_refused_registers(late);
-        return refuse_product_cut(st, late);
+        return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1793,25 +1814,7 @@ struct QlDspV4Pass : public Pass {
             log_assert(!dspv4_flop_attrs_block(ff_cell));
         }
 
-        int read = late.read_width;
-        // The same cut one adder later. With `acc` absorbed the first sum is
-        // internal to the DSP and added at full width; an RTL that kept it
-        // narrower wrapped there, then sign-extended. A sum no wider than its
-        // operands plus one bit cannot have wrapped, so only a genuine cut is
-        // refused.
-        if (acc_cell != nullptr) {
-            int full_sum = std::max(st.add->getParam(ID::A_WIDTH).as_int(), st.add->getParam(ID::B_WIDTH).as_int()) + 1;
-            int kept_sum = GetSize(st.add->getPort(ID::Y));
-            if (kept_sum < full_sum && read > kept_sum) {
-                log_debug("  %s: not fused -- the RTL keeps %d of %d first-sum "
-                          "bits but reads the %d-bit result above that cut\n",
-                          log_id(st.mul), kept_sum, full_sum, read);
-                refuse(acc_cell, stringf("adder: the RTL cuts the first sum to %d bits and reads above the cut", kept_sum));
-                return false;
-            }
-        }
-
-        // Diagnostic for the case the guards above cannot see: pmgen never
+        // Diagnostic for the case the guards cannot see: pmgen never
         // offered an M register at all. Without this the pass is silent about a
         // product register it did not take, which is indistinguishable from
         // there not being one.

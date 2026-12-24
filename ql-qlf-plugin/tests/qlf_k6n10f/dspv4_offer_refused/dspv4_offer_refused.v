@@ -11,6 +11,7 @@
 //   product_cut_wrong_reg   m cut; s = m + c; p <= s + d: p registers the second sum, not the
 //                           cell's result
 //   product_cut_bad_second  m cut; r1 <= m (35 bits); p <= {r1[0], r1}: p does not extend r1
+//   first_sum_cut           t = a*b + c kept at 36 of 37 bits; p <= p + t reads 50 bits
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -68,4 +69,11 @@ module product_cut_bad_second (input clk, input [16:0] a, input [17:0] b, output
     r1 <= m;
     p <= {r1[0], r1};
   end
+endmodule
+
+module first_sum_cut (input clk, input rst, input signed [17:0] a, b, input signed [35:0] c,
+                      output reg signed [49:0] p);
+  wire signed [35:0] t = a * b + c;
+  always @(posedge clk)
+    if (rst) p <= 0; else p <= p + t;
 endmodule
