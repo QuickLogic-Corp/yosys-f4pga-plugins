@@ -8,14 +8,6 @@
 // The P port is 50 bits and nothing above it.
 static const int DSPV4_P_WIDTH = 50;
 
-// A `(* keep *)` anywhere on a value the DSP would stop producing.
-//
-// Fusing a cell into the DSP deletes the net between it and the next cell,
-// which is exactly what the attribute asks synthesis not to do. Refusing the
-// fused shape rather than the whole match means the matcher then offers the
-// smaller one, so the kept net keeps a driver -- for
-// `(* keep *) wire prod = a*b; s = prod + c` the multiply still lands in a DSP
-// and only the addition stays in fabric.
 // True when `wide` carries `narrow` in its low bits and nothing but `narrow`'s
 // sign (or zero, unsigned) above it. The relaxed indexes in ql-dspv4.pmg only
 // compare the low bits, so every match that uses one needs this before the
@@ -31,6 +23,14 @@ static bool dspv4_extends_cleanly(const SigSpec &wide, const SigSpec &narrow, bo
     return true;
 }
 
+// A `(* keep *)` anywhere on a value the DSP would stop producing.
+//
+// Fusing a cell into the DSP deletes the net between it and the next cell,
+// which is exactly what the attribute asks synthesis not to do. Refusing the
+// fused shape rather than the whole match means the matcher then offers the
+// smaller one, so the kept net keeps a driver -- for
+// `(* keep *) wire prod = a*b; s = prod + c` the multiply still lands in a DSP
+// and only the addition stays in fabric.
 static bool dspv4_sig_kept(const SigSpec &sig)
 {
     for (auto &c : sig.chunks())
