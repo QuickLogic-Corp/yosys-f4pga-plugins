@@ -1818,8 +1818,8 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
-    // The adder's operand may be wider than what it reads, with padding on
-    // top -- see the note on the `add` index in the .pmg. The ALU
+    // The adder's operand may be wider than the product it carries, with
+    // padding on top -- see the note on the `add` index in the .pmg. The ALU
     // sign-extends, so that padding must be the sign, or zero when the
     // product is unsigned.
     bool refuse_adder_operand_padding(const ql_dspv4_pm::state_ql_dspv4_t &st)
@@ -1838,9 +1838,9 @@ struct QlDspV4Pass : public Pass {
     }
 
     // Feedback is worked out from st.ff, which resolve_offer_late() may have
-    // left out (say, wider than the P port). Reading P back without the P
-    // register would be a combinational loop. The write above already named
-    // st.ff, and refuse_register() keeps the first reason.
+    // left out (say, wider than the P port). A mode that reads P back without
+    // the P register folds a wrong netlist. offer_refused() has already
+    // written st.ff's reason, and refuse_register() keeps the first reason.
     bool refuse_feedback_without_register(const ql_dspv4_pm::state_ql_dspv4_t &st, const EarlyOffer &early, const LateOffer &late)
     {
         if (!early.feedback || late.ff_cell != nullptr)
