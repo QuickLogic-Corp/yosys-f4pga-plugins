@@ -32,6 +32,9 @@
 //                           not zero
 //   m_pad_wrong_reg         m <= {x, a*b}; s = m + c; p <= s + d: p registers the second sum, not
 //                           the cell's result
+//   adder_pad_m_register    m <= a*b, signed; p = {1'b0, m} + c: a zero above a signed value
+//   adder_pad_wrong_reg     s = {1'b0, a*b} + c; p <= s + d: p registers the second sum, not the
+//                           cell's result
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -212,4 +215,17 @@ module m_pad_wrong_reg (input clk, x, input signed [15:0] a, b, input signed [33
     m <= {x, prod};
     p <= s + d;
   end
+endmodule
+
+module adder_pad_m_register (input clk, input signed [15:0] a, b, input signed [33:0] c, output signed [34:0] p);
+  reg signed [31:0] m;
+  always @(posedge clk) m <= a * b;
+  assign p = $signed({1'b0, m}) + c;
+endmodule
+
+module adder_pad_wrong_reg (input clk, input signed [15:0] a, b, input signed [33:0] c, input signed [34:0] d,
+                            output reg signed [35:0] p);
+  wire signed [31:0] prod = a * b;
+  wire signed [34:0] s = $signed({1'b0, prod}) + c;
+  always @(posedge clk) p <= s + d;
 endmodule

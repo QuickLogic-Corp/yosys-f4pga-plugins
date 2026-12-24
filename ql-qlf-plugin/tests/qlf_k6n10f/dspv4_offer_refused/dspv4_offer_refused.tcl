@@ -262,3 +262,19 @@ log_has m_pad_wrong_reg "1 x  it does not register the DSP result"
 log_has m_pad_wrong_reg "1 x  adder: it reads an M register that cannot go in: the bits above the product are not a sign extension of it"
 registers_named m_pad_wrong_reg 2
 only_marked m_pad_wrong_reg "M register cannot be absorbed (the bits above the product are not a sign extension of it)"
+
+# The adder reads a signed M register with a zero above it. The adder stays in fabric.
+synth_one adder_pad_m_register
+log_has adder_pad_m_register "modes inferred: MULT x1"
+select -assert-count 35 t:adder_carry
+log_has adder_pad_m_register "1 x  adder: it reads the product padded with something other than its sign"
+only_marked adder_pad_m_register "the adder reads the product with padding that is not a sign extension of it"
+
+# Two defects: p registers the second sum, not the cell's result, and the adder reads the product
+# with a zero above it. Only the offer that holds p names it, so the check must not hide that reason.
+synth_one adder_pad_wrong_reg
+log_has adder_pad_wrong_reg "modes inferred: MULT x1"
+log_has adder_pad_wrong_reg "1 x  it does not register the DSP result"
+log_has adder_pad_wrong_reg "1 x  adder: it reads the product padded with something other than its sign"
+registers_named adder_pad_wrong_reg 1
+only_marked adder_pad_wrong_reg "the adder reads the product with padding that is not a sign extension of it"

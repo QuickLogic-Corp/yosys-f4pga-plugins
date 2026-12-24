@@ -11,6 +11,8 @@
 //   adder_m_registered  mul -> reg -> add -> reg, both registers on one clock: M and P banks
 //   adder_m_padded  mul -> reg -> add, the M register one bit wider than the product and holding
 //              it sign-extended
+//   adder_padded  mul -> add, the adder's operand one bit wider than the product and holding it
+//              sign-extended
 //   acc_50     a 50-bit accumulator: exactly the P port
 //   mul_50     a 32x18 multiply: a 50-bit product, exactly the P port
 //   acc_c_50   s = a*b + p; p <= s + c at 50 bits: the second adder's result, exactly the P port
@@ -74,6 +76,11 @@ module adder_m_padded (input clk, input signed [15:0] a, b, input signed [33:0] 
   reg signed [32:0] m;
   always @(posedge clk) m <= prod;
   assign p = m + c;
+endmodule
+
+module adder_padded (input signed [15:0] a, b, input signed [33:0] c, output signed [34:0] p);
+  wire signed [31:0] prod = a * b;
+  assign p = $signed({prod[31], prod}) + c;
 endmodule
 
 module acc_50 (input clk, input signed [15:0] a, b, output signed [49:0] p);

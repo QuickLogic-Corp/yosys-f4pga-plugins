@@ -1819,6 +1819,25 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // The adder's operand may be wider than what it reads, with padding on
+    // top -- see the note on the `add` index in the .pmg. The ALU
+    // sign-extends, so that padding must be the sign, or zero when the
+    // product is unsigned.
+    bool refuse_adder_operand_padding(const ql_dspv4_pm::state_ql_dspv4_t &st)
+    {
+        if (st.add == nullptr)
+            return false;
+        SigSpec operand = sigmapper(st.add->getPort(st.add_mul_port));
+        SigSpec source = sigmapper(st.mff != nullptr ? st.mff->getPort(ID::Q) : st.mul->getPort(ID::Y));
+        if (dspv4_extends_cleanly(operand, source, dspv4_result_signed(st.mul)))
+            return false;
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- the adder reads the product "
+                  "with padding that is not a sign extension of it\n",
+                  log_id(st.mul));
+        refuse(st.add, "adder: it reads the product padded with something other than its sign");
+        return true;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
@@ -1832,7 +1851,8 @@ struct QlDspV4Pass : public Pass {
         // checks below, so an offer they refuse still names them.
         const LateOffer late = resolve_offer_late(st, early);
         write_refused_registers(late);
-        return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late) || refuse_m_register(st, late);
+        return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late) || refuse_m_register(st, late) ||
+               refuse_adder_operand_padding(st);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1893,27 +1913,6 @@ struct QlDspV4Pass : public Pass {
                           log_id(st.mul), log_id(c), log_id(c->type), GetSize(d), GetSize(muly),
                           c->hasParam(ID(CLK_POLARITY)) ? c->getParam(ID(CLK_POLARITY)).as_bool() : -1, st.mul_nusers);
             }
-        }
-
-        // The adder's product-side operand may be WIDER than the product, with
-        // sign padding above it -- see the note on the `add` index in the .pmg.
-        // The pattern checked that the product occupies the low bits; confirm the
-        // rest really is a sign extension of it and not a concatenation with
-        // something else. Sound for the same reason as the M register: the ALU is
-        // 64 bits and sign-extends, so the padding is what it would add itself.
-        if (st.add != nullptr) {
-            SigSpec op = sigmapper(st.add->getPort(st.add_mul_port));
-            SigSpec src = sigmapper(st.mff != nullptr && mff_cell != nullptr ? mff_cell->getPort(ID::Q) : st.mul->getPort(ID::Y));
-            bool sgn = st.mul->getParam(ID::A_SIGNED).as_bool() && st.mul->getParam(ID::B_SIGNED).as_bool();
-            SigBit pad = sgn ? src[GetSize(src) - 1] : SigBit(State::S0);
-            for (int i = GetSize(src); i < GetSize(op); i++)
-                if (op[i] != pad) {
-                    log_debug("  %s: not fused -- the adder reads the product "
-                              "with padding that is not a sign extension of it\n",
-                              log_id(st.mul));
-                    refuse(st.add, "adder: it reads the product padded with something other than its sign");
-                    return false;
-                }
         }
 
         // feedback is derived from st.ff, so a rejected flop must not leave a

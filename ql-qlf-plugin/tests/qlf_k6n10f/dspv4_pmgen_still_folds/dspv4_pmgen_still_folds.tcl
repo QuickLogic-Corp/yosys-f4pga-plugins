@@ -76,6 +76,11 @@ log_has adder_m_padded "modes inferred: MULT_ADD_C x1"
 select -assert-count 1 t:QL_DSP4_M_DFFR_50
 nothing_left adder_m_padded
 
+# -no_opt keeps the extra bit: the default flow's wreduce strips it.
+synth_one adder_padded -no_opt
+log_has adder_padded "modes inferred: MULT_ADD_C x1"
+nothing_left adder_padded
+
 synth_one acc_50
 log_has acc_50 "modes inferred: MULT_ACC x1"
 nothing_left acc_50

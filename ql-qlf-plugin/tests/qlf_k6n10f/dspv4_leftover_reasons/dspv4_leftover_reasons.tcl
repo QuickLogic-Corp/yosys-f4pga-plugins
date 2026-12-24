@@ -95,6 +95,7 @@ log_lacks mp "the pattern did not offer it"
 synth_one ap
 select -assert-count 35 t:adder_carry
 log_has ap "1 x  adder: it reads the product padded with something other than its sign"
+only_marked ap "the adder reads the product with padding that is not a sign extension of it"
 
 synth_one fk
 log_has fk "modes inferred: MULT_ADD_C x1"
