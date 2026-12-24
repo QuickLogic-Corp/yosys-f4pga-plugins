@@ -1768,7 +1768,7 @@ struct QlDspV4Pass : public Pass {
     // M bank would add itself: the product's sign when both operands are
     // signed, zero otherwise. wreduce narrows a multiply whose top bits nothing
     // reads but leaves the register at its declared width, so D can be the
-    // product with padding on top -- see the diagram in ql-dspv4.pmg. The
+    // product with padding on top -- see docs/dspv4-mreg-product-width.md. The
     // pattern checked that the product sits in D's low bits.
     bool m_register_pads_product(RTLIL::Cell *mul, RTLIL::Cell *mff)
     {
