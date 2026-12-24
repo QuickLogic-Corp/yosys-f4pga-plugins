@@ -665,7 +665,7 @@ struct QlDspV4Pass : public Pass {
                 ql_dspv4_pm pm(module, module->selected_cells());
                 pm.ud_ql_dspv4.note_refusal = [&](RTLIL::Cell *cell, std::string reason) { refuse(cell, reason); };
                 pm.ud_ql_dspv4.note_register_refusal = [&](RTLIL::Cell *cell, std::string reason) { refuse_register(cell, reason); };
-                pm.ud_ql_dspv4.offer_refused = [&]() { return false; };
+                pm.ud_ql_dspv4.offer_refused = [&]() { return offer_refused(pm.st_ql_dspv4); };
                 pm.ud_ql_dspv4.absorbed = &absorbed;
                 pm.run_ql_dspv4([&]() {
                     if (emit(pm, module))
@@ -1667,6 +1667,36 @@ struct QlDspV4Pass : public Pass {
             refused_output_reg[report.cell] = report.reason;
     }
 
+    // Absorbing `acc` makes the first adder's sum internal to the DSP, so it
+    // must have exactly one reader -- `acc` itself. The pattern carries no
+    // fanout guard on that net, because when `acc` is NOT absorbed the sum is
+    // the DSP's P output and any number of readers can have it. This is the
+    // one shape where it matters, so the check lives here.
+    // Refuse the match rather than just dropping acc_cell: classify() reads
+    // st.acc directly, so a null acc_cell with st.acc still set would emit a
+    // MULT_ACC_C control word for a cell that does not implement the second
+    // addition. pmgen then offers the same shape without `acc`, which is a
+    // plain MULT_ACC with the C adder left in fabric.
+    bool refuse_first_sum_readers(const ql_dspv4_pm::state_ql_dspv4_t &st, const EarlyOffer &early)
+    {
+        if (early.acc_cell == nullptr || st.add_nusers <= 2)
+            return false;
+        log_debug("[pm]   %s: not fused as MULT_ACC_C -- the first adder's sum has "
+                  "%d readers, and absorbing the second adder would strip it\n",
+                  log_id(st.mul), st.add_nusers - 1);
+        refuse(early.acc_cell, "adder: the first sum has other readers, so this adder cannot join the cell");
+        return true;
+    }
+
+    // The checks the pattern makes on the whole offer, just before it accepts
+    // it. They run in emit()'s order, so a refused offer gets the reasons
+    // emit() would give it. True when the offer is refused.
+    bool offer_refused(const ql_dspv4_pm::state_ql_dspv4_t &st)
+    {
+        const EarlyOffer early = resolve_offer_early(st);
+        return refuse_first_sum_readers(st, early);
+    }
+
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
     {
         auto &st = pm.st_ql_dspv4;
@@ -1686,24 +1716,6 @@ struct QlDspV4Pass : public Pass {
         const SigSpec &dsp_result = early.dsp_result;
 
         const char *mode_name = classify(pm, feedback, why);
-
-        // Absorbing `acc` makes the first adder's sum internal to the DSP, so it
-        // must have exactly one reader -- `acc` itself. The pattern carries no
-        // fanout guard on that net, because when `acc` is NOT absorbed the sum is
-        // the DSP's P output and any number of readers can have it. This is the
-        // one shape where it matters, so the check lives here.
-        // Refuse the match rather than just dropping acc_cell: classify() reads
-        // st.acc directly, so a null acc_cell with st.acc still set would emit a
-        // MULT_ACC_C control word for a cell that does not implement the second
-        // addition. pmgen then offers the same shape without `acc`, which is a
-        // plain MULT_ACC with the C adder left in fabric.
-        if (acc_cell != nullptr && st.add_nusers > 2) {
-            log_debug("  %s: not fused as MULT_ACC_C -- the first adder's sum has "
-                      "%d readers, and absorbing the second adder would strip it\n",
-                      log_id(st.mul), st.add_nusers - 1);
-            refuse(acc_cell, "adder: the first sum has other readers, so this adder cannot join the cell");
-            return false;
-        }
 
         // The DSP produces 50 bits of P and nothing above it. A wider result
         // has to be refused, not truncated: dspv4_wide_out takes the low
@@ -1731,8 +1743,9 @@ struct QlDspV4Pass : public Pass {
             return false;
         }
 
-        // Written only after the two refusals above: an offer they refuse
-        // names no result register.
+        // Written only after the result-width refusal above, and after the
+        // pattern's first-sum refusal: an offer either refuses names no
+        // result register.
         const LateOffer late = resolve_offer_late(st, early);
         write_refused_registers(late);
         RTLIL::Cell *const ff_cell = late.ff_cell;
