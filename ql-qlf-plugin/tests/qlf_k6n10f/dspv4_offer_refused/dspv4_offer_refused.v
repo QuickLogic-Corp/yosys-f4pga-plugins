@@ -40,6 +40,7 @@
 //   feedback_wide_reg       a hand-placed $add sums p (51 bits) and a*b into u (50 bits);
 //                           p <= {u[49], u}: p reads back into the adder and is wider than the P
 //                           port
+//   acc_sub_c               s = p - a*b; p <= s + c: an accumulator that subtracts and adds C
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -245,4 +246,10 @@ module feedback_wide_reg (input clk, input signed [15:0] a, b, output reg signed
   wire signed [49:0] u;
   \$add #(.A_SIGNED(1), .B_SIGNED(1), .A_WIDTH(51), .B_WIDTH(32), .Y_WIDTH(50)) sum (.A(p), .B(prod), .Y(u));
   always @(posedge clk) p <= {u[49], u};
+endmodule
+
+module acc_sub_c (input clk, rst, input signed [15:0] a, b, input signed [33:0] c, output reg signed [49:0] p);
+  wire signed [49:0] s = p - a * b;
+  always @(posedge clk)
+    if (rst) p <= 0; else p <= s + c;
 endmodule

@@ -300,3 +300,12 @@ log_has feedback_wide_reg "1 x  it is wider than the P port"
 log_lacks feedback_wide_reg "1 x  it does not register the DSP result"
 registers_named feedback_wide_reg 1
 only_marked feedback_wide_reg "accumulator flop does not register the DSP result"
+
+# An accumulator that subtracts and adds C has no control word. The check names both adders; a
+# later offer folds the subtract as MULT_SUB_C, and the adding of C stays in fabric.
+synth_one acc_sub_c
+log_has acc_sub_c "modes inferred: MULT_SUB_C x1"
+select -assert-count 1 t:QL_DSP4_C_DFFRE_50
+select -assert-count 50 t:adder_carry
+log_has acc_sub_c "1 x  adder: accumulate with a subtract and a C term has no control word"
+only_marked acc_sub_c "not fused -- accumulate with a subtract and a C term has no control word"

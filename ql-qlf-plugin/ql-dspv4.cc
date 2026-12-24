@@ -904,9 +904,8 @@ struct QlDspV4Pass : public Pass {
 
     // Map a matched shape to a mode name, or nullptr if this shape has no
     // multiply-form control word and must stay soft.
-    const char *classify(ql_dspv4_pm &pm, bool feedback, std::string &why)
+    const char *classify(const ql_dspv4_pm::state_ql_dspv4_t &st, bool feedback, std::string &why)
     {
-        auto &st = pm.st_ql_dspv4;
         if (st.add == nullptr)
             return "MULT";
         if (feedback) {
@@ -1853,6 +1852,18 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // Not every shape has a control word; see classify().
+    bool refuse_no_control_word(const ql_dspv4_pm::state_ql_dspv4_t &st, const EarlyOffer &early)
+    {
+        std::string why;
+        if (classify(st, early.feedback, why) != nullptr)
+            return false;
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- %s\n", log_id(st.mul), why.c_str());
+        refuse(st.add, "adder: " + why);
+        refuse(st.acc, "adder: " + why);
+        return true;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
@@ -1867,7 +1878,8 @@ struct QlDspV4Pass : public Pass {
         const LateOffer late = resolve_offer_late(st, early);
         write_refused_registers(late);
         return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late) || refuse_m_register(st, late) ||
-               refuse_adder_operand_padding(st) || refuse_feedback_without_register(st, early, late);
+               refuse_adder_operand_padding(st) || refuse_feedback_without_register(st, early, late) ||
+               refuse_no_control_word(st, early);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1887,7 +1899,7 @@ struct QlDspV4Pass : public Pass {
         RTLIL::Cell *const acc_cell = early.acc_cell;
         const SigSpec &dsp_result = early.dsp_result;
 
-        const char *mode_name = classify(pm, feedback, why);
+        const char *mode_name = classify(st, feedback, why);
 
         // The pattern's offer check has written the result registers this
         // offer leaves out.
@@ -1928,13 +1940,6 @@ struct QlDspV4Pass : public Pass {
                           log_id(st.mul), log_id(c), log_id(c->type), GetSize(d), GetSize(muly),
                           c->hasParam(ID(CLK_POLARITY)) ? c->getParam(ID(CLK_POLARITY)).as_bool() : -1, st.mul_nusers);
             }
-        }
-
-        if (mode_name == nullptr) {
-            log_debug("  %s: not fused -- %s\n", log_id(st.mul), why.c_str());
-            refuse(st.add, "adder: " + why);
-            refuse(st.acc, "adder: " + why);
-            return false;
         }
 
         // What the RTL asked to keep. Each fusion step deletes the net between
