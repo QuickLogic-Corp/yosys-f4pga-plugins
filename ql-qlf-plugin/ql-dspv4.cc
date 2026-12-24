@@ -4476,8 +4476,9 @@ struct QlDspV4Pass : public Pass {
     // four absorbable flop types, so the diagnostic can name a register the
     // pattern rejected on its type.
     dict<SigBit, RTLIL::Cell *> register_on_bit;
-    // Result registers emit() declined, and why. Drained per module once the
-    // matcher has finished, so only the ones still in fabric are reported.
+    // Result registers an offer left out, and why: the pattern's checks and
+    // emit() both write here. Drained per module once the matcher has
+    // finished, so only the ones still in fabric are reported.
     dict<RTLIL::Cell *, std::string> refused_output_reg;
     // Why an offer was refused, recorded against the cell it keeps out of the
     // DSP -- an adder, a pre-adder or the multiply. The first reason wins. A

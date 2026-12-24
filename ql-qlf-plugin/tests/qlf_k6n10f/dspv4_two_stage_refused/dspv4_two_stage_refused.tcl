@@ -71,7 +71,8 @@ log_has first_kept_padded "1 x  its output is marked keep"
 only_marked first_kept_padded "the first output register's value is marked keep"
 
 # r2 is not an extension of r1, so the gate fails and the check on r1's keep does not fire. r2
-# keeps the reason emit() gives it, and r1 the reason the one-register offer gives it.
+# keeps the reason the pattern's offer check gives it, and r1 the reason the one-register offer
+# gives it.
 synth_one first_kept_bad_pad
 log_has first_kept_bad_pad "modes inferred: MULT x1"
 select -assert-count 64 t:sdffre
@@ -99,7 +100,7 @@ log_has second_other_clock_padded "1 x  its clock differs from the M register's"
 only_marked second_other_clock_padded "M register cannot be absorbed (its clock differs from the output register's)"
 
 # r2 is not an extension of r1, so the gate fails and the clock check does not fire. r2 keeps
-# the reason emit() gives it, and the cell takes r1.
+# the reason the pattern's offer check gives it, and the cell takes r1.
 synth_one second_other_clock_bad_pad
 select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
 log_has second_other_clock_bad_pad "1 x  the bits above the first register are not an extension of it"
@@ -152,7 +153,7 @@ log_has second_kept_padded "1 x  it carries keep or a non-zero init"
 only_marked second_kept_padded "the output flop carries keep or a non-zero init"
 
 # r2 is not an extension of r1, so the gate fails and the check on r2 does not fire. r2 keeps
-# the reason emit() gives it, and the cell takes r1.
+# the reason the pattern's offer check gives it, and the cell takes r1.
 synth_one second_kept_bad_pad
 select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
 log_has second_kept_bad_pad "1 x  the bits above the first register are not an extension of it"
