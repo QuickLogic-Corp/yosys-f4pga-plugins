@@ -10,7 +10,7 @@ if { [info commands synth_ql] != {} } { set PASS_NAME synth_ql }
 
 set LIB [file normalize [file join [file dirname [info script]] .. .. ..]]
 
-# -icells: two shapes place a cell by hand.
+# -icells: three shapes place a cell by hand.
 read_verilog -icells dspv4_offer_refused.v
 design -save rtl
 
@@ -278,3 +278,25 @@ log_has adder_pad_wrong_reg "1 x  it does not register the DSP result"
 log_has adder_pad_wrong_reg "1 x  adder: it reads the product padded with something other than its sign"
 registers_named adder_pad_wrong_reg 1
 only_marked adder_pad_wrong_reg "the adder reads the product with padding that is not a sign extension of it"
+
+# The second adder reads {1'b1, s1}, not an extension of s1, so the offer leaves it out. q then
+# registers a sum the cell does not make, yet q still reads back into the adder. The check
+# refuses that offer; the next one, without q, folds a*b + c.
+synth_one feedback_wrong_reg
+log_has feedback_wrong_reg "modes inferred: MULT_ADD_C x1"
+select -assert-count 36 t:adder_carry
+select -assert-count 36 t:sdffre
+log_has feedback_wrong_reg "1 x  it does not register the DSP result"
+registers_named feedback_wrong_reg 1
+only_marked feedback_wrong_reg "accumulator flop does not register the DSP result"
+
+# p reads back into the adder but is wider than the P port. The register check names p for its
+# width, then this check refuses the offer. It must not replace that reason with its own. -no_opt
+# keeps p's 51 bits.
+synth_one feedback_wide_reg -no_opt
+log_has feedback_wide_reg "modes inferred: MULT x1"
+select -assert-count 51 t:sdffre
+log_has feedback_wide_reg "1 x  it is wider than the P port"
+log_lacks feedback_wide_reg "1 x  it does not register the DSP result"
+registers_named feedback_wide_reg 1
+only_marked feedback_wide_reg "accumulator flop does not register the DSP result"

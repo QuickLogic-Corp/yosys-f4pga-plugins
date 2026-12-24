@@ -35,6 +35,11 @@
 //   adder_pad_m_register    m <= a*b, signed; p = {1'b0, m} + c: a zero above a signed value
 //   adder_pad_wrong_reg     s = {1'b0, a*b} + c; p <= s + d: p registers the second sum, not the
 //                           cell's result
+//   feedback_wrong_reg      s1 = a*b + c; q <= {1'b1, s1} + q: the second adder cannot join, so q
+//                           registers a sum the cell does not make, yet reads back into it
+//   feedback_wide_reg       a hand-placed $add sums p (51 bits) and a*b into u (50 bits);
+//                           p <= {u[49], u}: p reads back into the adder and is wider than the P
+//                           port
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -228,4 +233,16 @@ module adder_pad_wrong_reg (input clk, input signed [15:0] a, b, input signed [3
   wire signed [31:0] prod = a * b;
   wire signed [34:0] s = $signed({1'b0, prod}) + c;
   always @(posedge clk) p <= s + d;
+endmodule
+
+module feedback_wrong_reg (input clk, input signed [15:0] a, b, input signed [33:0] c, output reg signed [35:0] q);
+  wire signed [34:0] s1 = a * b + c;
+  always @(posedge clk) q <= $signed({1'b1, s1}) + q;
+endmodule
+
+module feedback_wide_reg (input clk, input signed [15:0] a, b, output reg signed [50:0] p);
+  wire signed [31:0] prod = a * b;
+  wire signed [49:0] u;
+  \$add #(.A_SIGNED(1), .B_SIGNED(1), .A_WIDTH(51), .B_WIDTH(32), .Y_WIDTH(50)) sum (.A(p), .B(prod), .Y(u));
+  always @(posedge clk) p <= {u[49], u};
 endmodule

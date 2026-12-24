@@ -1838,6 +1838,21 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // Feedback is worked out from st.ff, which resolve_offer_late() may have
+    // left out (say, wider than the P port). Reading P back without the P
+    // register would be a combinational loop. The write above already named
+    // st.ff, and refuse_register() keeps the first reason.
+    bool refuse_feedback_without_register(const ql_dspv4_pm::state_ql_dspv4_t &st, const EarlyOffer &early, const LateOffer &late)
+    {
+        if (!early.feedback || late.ff_cell != nullptr)
+            return false;
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- accumulator flop does not register "
+                  "the DSP result\n",
+                  log_id(st.mul));
+        refuse_register(st.ff, "it does not register the DSP result");
+        return true;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
@@ -1852,7 +1867,7 @@ struct QlDspV4Pass : public Pass {
         const LateOffer late = resolve_offer_late(st, early);
         write_refused_registers(late);
         return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late) || refuse_m_register(st, late) ||
-               refuse_adder_operand_padding(st);
+               refuse_adder_operand_padding(st) || refuse_feedback_without_register(st, early, late);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1913,17 +1928,6 @@ struct QlDspV4Pass : public Pass {
                           log_id(st.mul), log_id(c), log_id(c->type), GetSize(d), GetSize(muly),
                           c->hasParam(ID(CLK_POLARITY)) ? c->getParam(ID(CLK_POLARITY)).as_bool() : -1, st.mul_nusers);
             }
-        }
-
-        // feedback is derived from st.ff, so a rejected flop must not leave a
-        // mode that reads P back without the P register (CR-5). Unreachable as
-        // the matches stand; refusing beats emitting a combinational loop.
-        if (feedback && ff_cell == nullptr) {
-            log_debug("  %s: not fused -- accumulator flop does not register "
-                      "the DSP result\n",
-                      log_id(st.mul));
-            refuse_register(st.ff, "it does not register the DSP result");
-            return false;
         }
 
         if (mode_name == nullptr) {
