@@ -1764,6 +1764,45 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // Why the M register cannot go in the M bank, or null when it can.
+    const char *m_register_refusal(const LateOffer &late)
+    {
+        if (dspv4_flop_attrs_block(late.mff_cell))
+            return "it carries keep or a non-zero init";
+        return nullptr;
+    }
+
+    // Not for the two-stage shape: the pattern's dspv4_two_stage_one_clock
+    // filter checks its two clocks.
+    bool m_and_result_clocks_differ(const LateOffer &late)
+    {
+        return late.ff2_cell == nullptr && late.ff_cell != nullptr &&
+               sigmapper(late.mff_cell->getPort(ID(CLK))) != sigmapper(late.ff_cell->getPort(ID(CLK)));
+    }
+
+    // If the M register cannot go in, the whole offer is refused, not just the
+    // register: the adder reads it. A DSP that kept the adder and left the flop
+    // out would add the unregistered product and strand the flop's net. pmgen
+    // then offers the smaller shape.
+    bool refuse_m_register(const ql_dspv4_pm::state_ql_dspv4_t &st, const LateOffer &late)
+    {
+        if (late.mff_cell == nullptr)
+            return false;
+        const char *why = m_register_refusal(late);
+        if (why == nullptr)
+            return false;
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- M register cannot be absorbed "
+                  "(%s), and the adder reads it\n",
+                  log_id(st.mul), why);
+        refuse(st.add, std::string("adder: it reads an M register that cannot go in: ") + why);
+        refuse_register(late.mff_cell, why);
+        // A clock clash is between M and the result register; the next offer
+        // can keep M and leave the result register out.
+        if (m_and_result_clocks_differ(late))
+            refuse_register(late.ff_cell, "its clock differs from the M register's");
+        return true;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
@@ -1774,10 +1813,10 @@ struct QlDspV4Pass : public Pass {
             return true;
         // The only place the left-out result registers are written. After the
         // two checks above, so an offer they refuse names none. Before the
-        // two below, so an offer they refuse still names them.
+        // checks below, so an offer they refuse still names them.
         const LateOffer late = resolve_offer_late(st, early);
         write_refused_registers(late);
-        return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late);
+        return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late) || refuse_m_register(st, late);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1849,11 +1888,8 @@ struct QlDspV4Pass : public Pass {
         if (mff_cell != nullptr) {
             const char *why = nullptr;
 
-            if (dspv4_flop_attrs_block(mff_cell))
-                why = "it carries keep or a non-zero init";
-
             // The bank is DFFR: synchronous, active-low, resetting to zero.
-            else if (mff_cell->hasPort(ID(SRST)) && !mff_cell->getParam(ID(SRST_VALUE)).is_fully_zero())
+            if (mff_cell->hasPort(ID(SRST)) && !mff_cell->getParam(ID(SRST_VALUE)).is_fully_zero())
                 why = "it resets to a non-zero value, and the bank resets to zero";
 
             // M and P are separate banks but share one CLK pin. Their resets

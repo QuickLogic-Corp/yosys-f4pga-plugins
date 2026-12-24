@@ -15,6 +15,12 @@
 //   first_sum_cut           t = a*b + c kept at 36 of 37 bits; p <= p + t reads 50 bits
 //   first_sum_cut_wide_reg  the same cut; a hand-placed $add sums p (51 bits) and t into u (50 bits);
 //                           p <= {u[49], u}: p is wider than the P port
+//   m_init_two_stage        r1 <= a*b with power-up value 1; r2 <= r1
+//   m_kept_wrong_reg        (* keep *) m <= a*b; s = m + c; p <= s + d: p registers the second
+//                           sum, not the cell's result
+//   m_kept_other_clock      (* keep *) m <= a*b on clk2; p <= m + c on clk
+//   m_init_cut_two_stage    a*b kept at 12 of 16 bits; r1 <= it, power-up value 1; r2 <= r1 at
+//                           16 bits
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -89,4 +95,42 @@ module first_sum_cut_wide_reg (input clk, input signed [17:0] a, b, input signed
   wire signed [49:0] u;
   \$add #(.A_SIGNED(1), .B_SIGNED(1), .A_WIDTH(51), .B_WIDTH(36), .Y_WIDTH(50)) sum (.A(p), .B(t), .Y(u));
   always @(posedge clk) p <= {u[49], u};
+endmodule
+
+module m_init_two_stage (input clk, input signed [15:0] a, b, output signed [31:0] p);
+  reg signed [31:0] r1 = 1;
+  reg signed [31:0] r2;
+  always @(posedge clk) begin
+    r1 <= a * b;
+    r2 <= r1;
+  end
+  assign p = r2;
+endmodule
+
+module m_kept_wrong_reg (input clk, input signed [15:0] a, b, input signed [33:0] c, input signed [34:0] d,
+                         output reg signed [35:0] p);
+  (* keep *) reg signed [31:0] m;
+  wire signed [34:0] s = m + c;
+  always @(posedge clk) begin
+    m <= a * b;
+    p <= s + d;
+  end
+endmodule
+
+module m_kept_other_clock (input clk, clk2, input signed [15:0] a, b, input signed [33:0] c,
+                           output reg signed [34:0] p);
+  (* keep *) reg signed [31:0] m;
+  always @(posedge clk2) m <= a * b;
+  always @(posedge clk) p <= m + c;
+endmodule
+
+module m_init_cut_two_stage (input clk, input signed [7:0] a, b, output signed [15:0] q);
+  wire signed [11:0] p = a * b;
+  reg signed [11:0] r1 = 1;
+  reg signed [15:0] r2;
+  always @(posedge clk) begin
+    r1 <= p;
+    r2 <= r1;
+  end
+  assign q = r2;
 endmodule

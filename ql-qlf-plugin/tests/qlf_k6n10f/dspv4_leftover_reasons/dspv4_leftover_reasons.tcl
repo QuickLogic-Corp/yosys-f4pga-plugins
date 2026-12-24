@@ -63,6 +63,7 @@ select -assert-count 35 t:adder_carry
 select -assert-count 32 t:sdffre
 log_has mk "1 x  adder: it reads an M register that cannot go in: it carries keep or a non-zero init"
 log_has mk "1 x  it carries keep or a non-zero init"
+only_marked mk "M register cannot be absorbed (it carries keep or a non-zero init)"
 
 synth_one mz
 select -assert-count 35 t:adder_carry

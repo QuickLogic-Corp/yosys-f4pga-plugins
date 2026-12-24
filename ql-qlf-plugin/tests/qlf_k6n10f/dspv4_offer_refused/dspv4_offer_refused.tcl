@@ -28,6 +28,12 @@ proc log_has {top text} {
     close $f
     if { [string first $text $log] < 0 } { error "$top: the log does not say: $text" }
 }
+proc log_lacks {top text} {
+    set f [open synth_$top.log]
+    set log [read $f]
+    close $f
+    if { [string first $text $log] >= 0 } { error "$top: the log should not say: $text" }
+}
 # The pattern refused the offer, not emit(): every line with the text carries the "[pm] " marker,
 # and there is at least one.
 proc only_marked {top text} {
@@ -147,3 +153,43 @@ log_has first_sum_cut_wide_reg "1 x  it is wider than the P port"
 log_has first_sum_cut_wide_reg "1 x  adder: the RTL cuts the first sum to 36 bits and reads above the cut"
 registers_named first_sum_cut_wide_reg 1
 only_marked first_sum_cut_wide_reg "first-sum bits but reads"
+
+# r1 has a power-up value, which the M bank cannot hold. Neither register goes in; r1 is named.
+synth_one m_init_two_stage
+log_has m_init_two_stage "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 64 t:sdffre
+log_has m_init_two_stage "1 x  it carries keep or a non-zero init"
+registers_named m_init_two_stage 1
+only_marked m_init_two_stage "M register cannot be absorbed (it carries keep or a non-zero init)"
+
+# Two defects: p registers the second sum, not the cell's result, and m is marked keep. Only the
+# offer that holds p names it, so the check must not hide that reason.
+synth_one m_kept_wrong_reg
+log_has m_kept_wrong_reg "modes inferred: MULT x1"
+log_has m_kept_wrong_reg "1 x  it does not register the DSP result"
+log_has m_kept_wrong_reg "1 x  adder: it reads an M register that cannot go in: it carries keep or a non-zero init"
+registers_named m_kept_wrong_reg 2
+only_marked m_kept_wrong_reg "M register cannot be absorbed (it carries keep or a non-zero init)"
+
+# Two defects: m is marked keep, and p is on another clock. The refusal names p too; no other
+# offer does.
+synth_one m_kept_other_clock
+log_has m_kept_other_clock "modes inferred: MULT x1"
+log_has m_kept_other_clock "1 x  its clock differs from the M register's"
+log_has m_kept_other_clock "1 x  adder: it reads an M register that cannot go in: it carries keep or a non-zero init"
+registers_named m_kept_other_clock 2
+only_marked m_kept_other_clock "M register cannot be absorbed (it carries keep or a non-zero init)"
+
+# Two defects: r2 reads the cut product above the cut, and r1 has a power-up value. The cut check
+# runs first and names r2; the next offer names r1. -no_opt keeps r2 at 16 bits: the default
+# flow's wreduce cuts it to 12.
+synth_one m_init_cut_two_stage -no_opt
+log_has m_init_cut_two_stage "modes inferred: MULT x1"
+select -assert-count 28 t:sdffre
+log_has m_init_cut_two_stage "1 x  the RTL cuts the product to 12 bits and it reads above the cut"
+log_has m_init_cut_two_stage "1 x  it carries keep or a non-zero init"
+registers_named m_init_cut_two_stage 2
+only_marked m_init_cut_two_stage "product bits but reads"
+log_lacks m_init_cut_two_stage "M register cannot be absorbed"
