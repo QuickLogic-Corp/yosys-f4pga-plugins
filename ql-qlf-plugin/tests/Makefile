@@ -94,6 +94,7 @@ TESTS = \
 	qlf_k6n10f/dspv4_preadd_adreg_evict \
 	qlf_k6n10f/dspv4_leftover_reasons \
 	qlf_k6n10f/dspv4_pmgen_still_folds \
+	qlf_k6n10f/dspv4_flop_claimed_twice \
 	qlf_k6n10f/dspv4_casc_flags \
 	qlf_k6n10f/dspv4_casc_chain_max_refused \
 	qlf_k6n10f/dspv4_casc_links \

@@ -666,6 +666,7 @@ struct QlDspV4Pass : public Pass {
                 pm.ud_ql_dspv4.note_refusal = [&](RTLIL::Cell *cell, std::string reason) { refuse(cell, reason); };
                 pm.ud_ql_dspv4.note_register_refusal = [&](RTLIL::Cell *cell, std::string reason) { refuse_register(cell, reason); };
                 pm.ud_ql_dspv4.offer_refused = [&]() { return false; };
+                pm.ud_ql_dspv4.absorbed = &absorbed;
                 pm.run_ql_dspv4([&]() {
                     if (emit(pm, module))
                         total++;
@@ -1707,36 +1708,8 @@ struct QlDspV4Pass : public Pass {
         walk_counts.clear();
         walk_end_none = walk_end_exhausted = 0;
 
-        // A flop another DSP has already claimed must not be claimed again.
-        // The two removal paths do not know about each other: pmgen's
-        // autoremove fires in the matcher's destructor, the operand/C chains
-        // are drained from pending_removal afterwards, and a cell in both is
-        // passed to module->remove() twice -- a segfault at the drain
-        // (ql-dspv4.cc:292), not a wrong netlist.
-        //
-        // MREG inference is what made this reachable. A product register is the
-        // M stage of its own multiply AND a C-path operand register for the
-        // multiply that adds it, so in a chain like
-        //
-        //     cc_p_reg    <= a_cc * b_cc;        // M stage here
-        //     ma1_mul_reg <= a1 * b_shared_reg;
-        //     ma1_p        = ma1_mul_reg + cc_p_reg;   // ...C operand here
-        //
-        // whichever multiply the matcher offers first takes the flop, and the
-        // other must not take it as well. It cost the cascade_shared_*_regout
-        // designs a crash rather than a miscompare.
-        //
-        // Refusing the whole match is the safe answer: the flop belongs to the
-        // DSP that got there first, and the smaller shape the matcher offers
-        // next does not need it.
-        for (auto claimed : {st.mff, st.ff, st.ff2, st.ad_flop_on_a, st.ad_flop_on_b})
-            if (claimed != nullptr && absorbed.count(claimed)) {
-                log_debug("  %s: not fused -- flop %s is already absorbed by "
-                          "another DSP\n",
-                          log_id(st.mul), log_id(claimed));
-                return false;
-            }
-
+        // A flop another DSP already took never reaches here: the pattern's B1
+        // filters (dspv4_flop_unclaimed) refuse it on every match that holds one.
         const EarlyOffer early = resolve_offer_early(st);
         const bool feedback_on_add = early.feedback_on_add;
         const bool feedback = early.feedback;

@@ -78,16 +78,40 @@ struct Dspv4Report {
 
 // Returns `cond`. When it is false, prints the line and tells `note` the reason for each cell, so a
 // check that moved into the pattern still names every cell it names in emit(). The line carries a
-// fixed "[pm]" marker; the test comparison strips it. `note` is ud_note_refusal or
-// ud_note_register_refusal, and may be empty before the pass has set it.
+// fixed "[pm] " marker; the test comparison strips it. `note` is note_refusal or
+// note_register_refusal, and may be empty. `debug_line` is called only when `cond` is false: a
+// filter runs once per candidate per path, and log_id() keeps a copy of each name until the pass
+// ends.
 static bool dspv4_guard(bool cond, const std::function<void(RTLIL::Cell *, std::string)> &note, const std::vector<Dspv4Report> &reports,
-                        const std::string &debug_line)
+                        const std::function<std::string()> &debug_line)
 {
     if (cond)
         return true;
-    log_debug("[pm] %s\n", debug_line.c_str());
+    log_debug("[pm] %s\n", debug_line().c_str());
     if (note)
         for (auto &report : reports)
             note(report.cell, report.reason);
     return false;
+}
+
+// B1. A flop another DSP has already claimed must not be claimed again. The two removal paths do
+// not know about each other: pmgen's autoremove fires in the matcher's destructor, the operand and
+// C chains are drained from pending_removal afterwards, and a flop in both is passed to
+// module->remove() twice -- a crash at the drain, not a wrong netlist.
+//
+// It cost the cascade_shared_*_regout designs a crash. A product register is the M or P stage of
+// its own multiply AND the C register of another multiply's adder:
+//
+//     cc_p_reg    <= a_cc * b_cc;                 // M or P stage here
+//     ma1_mul_reg <= a1 * b_shared_reg;
+//     ma1_p        = ma1_mul_reg + cc_p_reg;      // ...C register here
+//
+// Whichever multiply the matcher offers first takes it. The flop belongs to that DSP, and the
+// smaller shape the matcher offers next does not need it. Only a flop taken by an operand walk can
+// reach here: autoremove blacklists the ones pmgen took. Records no reason.
+static bool dspv4_flop_unclaimed(const pool<RTLIL::Cell *> *absorbed, RTLIL::Cell *mul, RTLIL::Cell *flop)
+{
+    bool unclaimed = absorbed == nullptr || !absorbed->count(flop);
+    return dspv4_guard(unclaimed, nullptr, {},
+                       [&] { return stringf("  %s: not fused -- flop %s is already absorbed by another DSP", log_id(mul), log_id(flop)); });
 }

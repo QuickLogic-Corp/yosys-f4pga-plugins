@@ -53,6 +53,8 @@ state <int> mff_nusers
 udata <std::function<void(RTLIL::Cell *, std::string)>> note_refusal
 udata <std::function<void(RTLIL::Cell *, std::string)>> note_register_refusal
 udata <std::function<bool()>> offer_refused
+// Flops another DSP has taken: the pass's own set, read by the B1 filters.
+udata <const pool<RTLIL::Cell *> *> absorbed
 
 // The mul. Everything else hangs off this.
 //
@@ -86,6 +88,7 @@ match ad_flop_on_a
     filter GetSize(port(ad_flop_on_a, \Q)) >= GetSize(port(mul, \A))
     filter port(ad_flop_on_a, \Q).extract(0, GetSize(port(mul, \A))) == port(mul, \A)
     filter nusers(port(ad_flop_on_a, \Q)) <= 2
+    filter dspv4_flop_unclaimed(absorbed, mul, ad_flop_on_a)
     optional
 endmatch
 
@@ -96,6 +99,7 @@ match ad_flop_on_b
     filter GetSize(port(ad_flop_on_b, \Q)) >= GetSize(port(mul, \B))
     filter port(ad_flop_on_b, \Q).extract(0, GetSize(port(mul, \B))) == port(mul, \B)
     filter nusers(port(ad_flop_on_b, \Q)) <= 2
+    filter dspv4_flop_unclaimed(absorbed, mul, ad_flop_on_b)
     optional
 endmatch
 
@@ -166,6 +170,7 @@ match mff
     filter GetSize(port(mff, \D)) >= GetSize(port(mul, \Y))
     filter port(mff, \D).extract(0, GetSize(port(mul, \Y))) == port(mul, \Y)
     filter mul_nusers <= 2
+    filter dspv4_flop_unclaimed(absorbed, mul, mff)
     set mff_nusers nusers(port(mff, \Q))
     optional
 endmatch
@@ -291,6 +296,7 @@ match ff
     // product and this is the only thing standing between a shared product and
     // an undriven net.
     filter nusers(port(ff, \D)) <= 2
+    filter dspv4_flop_unclaimed(absorbed, mul, ff)
     optional
 endmatch
 
@@ -323,6 +329,7 @@ match ff2
     filter ff != nullptr && GetSize(port(ff2, \D)) >= GetSize(port(ff, \Q))
     filter port(ff2, \D).extract(0, GetSize(port(ff, \Q))) == port(ff, \Q)
     filter nusers(port(ff2, \D)) <= 2
+    filter dspv4_flop_unclaimed(absorbed, mul, ff2)
     optional
 endmatch
 
