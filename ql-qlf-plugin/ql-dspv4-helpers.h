@@ -145,3 +145,17 @@ static bool dspv4_first_register_unkept(const SigMap &sigmap, const Dspv4Note &n
     return dspv4_guard(unkept, note, {{first, "its output is marked keep"}},
                        [&] { return stringf("  %s: not fused -- the first output register's value is marked keep", log_id(mul)); });
 }
+
+// B6. The M and P banks share one clock pin, so in the two-stage shape both registers must be on
+// one clock. Names both, as emit() does.
+static bool dspv4_two_stage_one_clock(const SigMap &sigmap, const Dspv4Note &note, RTLIL::Cell *mul, RTLIL::Cell *add, RTLIL::Cell *first,
+                                      RTLIL::Cell *second)
+{
+    bool one_clock = sigmap(first->getPort(ID::CLK)) == sigmap(second->getPort(ID::CLK)) || !dspv4_two_stage(sigmap, mul, add, first, second);
+    return dspv4_guard(one_clock, note,
+                       {{first, "its clock differs from the output register's"}, {second, "its clock differs from the M register's"}}, [&] {
+                           return stringf("  %s: not fused -- M register cannot be absorbed (its clock differs from the output "
+                                          "register's), and the adder reads it",
+                                          log_id(mul));
+                       });
+}

@@ -1,5 +1,6 @@
-# dspv4_two_stage_refused -- the two-stage output shape refused for one defect each. Each shape is
-# synthesised on its own, with debug lines on, and asserted on its own log and netlist.
+# dspv4_two_stage_refused -- the two-stage output shape refused for one defect each, and with two
+# defects, where every register stays named. Each shape is synthesised on its own, with debug
+# lines on, and asserted on its own log and netlist.
 yosys -import
 if { [info procs quicklogic_eqn] == {} } { plugin -i ql-qlf }
 yosys -import
@@ -46,6 +47,19 @@ proc only_marked {top text} {
     close $f
     if { $marked == 0 } { error "$top: no \[pm\] line says: $text" }
 }
+# The result-register heading names this many registers in all.
+proc registers_named {top expected} {
+    set f [open synth_$top.log]
+    set total 0
+    set inside 0
+    foreach line [split [read $f] "\n"] {
+        if { [string first "output register(s) left in fabric on a DSP result:" $line] >= 0 } { set inside 1; continue }
+        if { $inside && [regexp {^ +([0-9]+) x  } $line -> n] } { incr total $n; continue }
+        set inside 0
+    }
+    close $f
+    if { $total != $expected } { error "$top: the log names $total result register(s), not $expected" }
+}
 
 # B2, through the gate's padding: r1 stays in fabric with its reason, and the cell takes neither
 # register. -no_opt keeps the padding: the default flow's wreduce strips it from both flops.
@@ -64,3 +78,38 @@ select -assert-count 64 t:sdffre
 log_has first_kept_bad_pad "1 x  the bits above the first register are not an extension of it"
 log_has first_kept_bad_pad "1 x  it carries keep or a non-zero init"
 log_lacks first_kept_bad_pad "the first output register's value is marked keep"
+
+# B6: r1 and r2 on different clocks. The cell takes r1 in its P bank; r2 stays in fabric with
+# its reason.
+synth_one second_other_clock
+log_has second_other_clock "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 32 t:sdffre
+log_has second_other_clock "1 x  its clock differs from the M register's"
+only_marked second_other_clock "M register cannot be absorbed (its clock differs from the output register's)"
+
+# B6, through the gate's padding.
+synth_one second_other_clock_padded "" -no_opt
+log_has second_other_clock_padded "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 24 t:sdffre
+log_has second_other_clock_padded "1 x  its clock differs from the M register's"
+only_marked second_other_clock_padded "M register cannot be absorbed (its clock differs from the output register's)"
+
+# The gate's part 3 fails, so B6 does not fire: r2 keeps the reason emit() gives it, and the cell
+# takes r1.
+synth_one second_other_clock_bad_pad
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+log_has second_other_clock_bad_pad "1 x  the bits above the first register are not an extension of it"
+log_lacks second_other_clock_bad_pad "clock differs"
+
+# B6 plus a defect on r1: both registers stay in fabric, and both are named.
+synth_one second_other_clock_first_init
+select -assert-count 64 t:sdffre
+registers_named second_other_clock_first_init 2
+
+synth_one second_other_clock_first_reset
+select -assert-count 64 t:sdffre
+registers_named second_other_clock_first_reset 2

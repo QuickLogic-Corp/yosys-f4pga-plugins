@@ -333,6 +333,7 @@ match ff2
     // only on the two-stage shape; see dspv4_two_stage.
     filter dspv4_flop_unclaimed(absorbed, mul, ff2)
     filter dspv4_first_register_unkept(sigmap, note_register_refusal, mul, add, ff, ff2)
+    filter dspv4_two_stage_one_clock(sigmap, note_register_refusal, mul, add, ff, ff2)
     optional
 endmatch
 

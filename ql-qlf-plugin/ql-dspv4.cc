@@ -1850,7 +1850,9 @@ struct QlDspV4Pass : public Pass {
 
             // M and P are separate banks but share one CLK pin. Their resets
             // need not agree (M takes RSTN, P takes ACCRSTN); their clocks must.
-            else if (ff_cell != nullptr && sigmapper(mff_cell->getPort(ID(CLK))) != sigmapper(ff_cell->getPort(ID(CLK))))
+            // The two-stage shape never gets here with two clocks: the pattern's
+            // B6 filter (dspv4_two_stage_one_clock) refuses it.
+            else if (ff2_cell == nullptr && ff_cell != nullptr && sigmapper(mff_cell->getPort(ID(CLK))) != sigmapper(ff_cell->getPort(ID(CLK))))
                 why = "its clock differs from the output register's";
 
             // D may be WIDER than the product. wreduce narrows the multiply when
@@ -1885,7 +1887,7 @@ struct QlDspV4Pass : public Pass {
                 refuse_register(mff_cell, why);
                 // A clock clash is between M and the result register; the next
                 // offer can keep M and leave the result register out.
-                if (ff_cell != nullptr && sigmapper(mff_cell->getPort(ID(CLK))) != sigmapper(ff_cell->getPort(ID(CLK))))
+                if (ff2_cell == nullptr && ff_cell != nullptr && sigmapper(mff_cell->getPort(ID(CLK))) != sigmapper(ff_cell->getPort(ID(CLK))))
                     refuse_register(ff_cell, "its clock differs from the M register's");
                 return false;
             }
