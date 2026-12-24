@@ -1796,9 +1796,10 @@ struct QlDspV4Pass : public Pass {
     }
 
     // If the M register cannot go in, the whole offer is refused, not just the
-    // register: the adder reads it. A DSP that kept the adder and left the flop
-    // out would add the unregistered product and strand the flop's net. pmgen
-    // then offers the smaller shape.
+    // register. It is an adder's M register, or the first register of the
+    // two-stage shape; either way the next stage reads it. A DSP that kept that
+    // stage and left the flop out would read the unregistered product and
+    // strand the flop's net. pmgen then offers the smaller shape.
     bool refuse_m_register(const ql_dspv4_pm::state_ql_dspv4_t &st, const LateOffer &late)
     {
         if (late.mff_cell == nullptr)
@@ -1869,10 +1870,10 @@ struct QlDspV4Pass : public Pass {
             log_assert(!dspv4_flop_attrs_block(ff_cell));
         }
 
-        // Diagnostic for the case the guards cannot see: pmgen never
-        // offered an M register at all. Without this the pass is silent about a
-        // product register it did not take, which is indistinguishable from
-        // there not being one.
+        // Diagnostic for the case the pattern's M register checks cannot see:
+        // pmgen never offered an M register at all. Without this the pass is
+        // silent about a product register it did not take, which is
+        // indistinguishable from there not being one.
         if (ys_debug() && st.mff == nullptr) {
             SigSpec muly = sigmapper(st.mul->getPort(ID::Y));
             for (auto c : module->cells()) {
