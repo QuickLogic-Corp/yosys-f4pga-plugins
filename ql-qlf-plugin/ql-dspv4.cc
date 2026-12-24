@@ -1718,13 +1718,43 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // The DSP has no truncation between its multiplier and its ALU. When the
+    // RTL keeps fewer product bits than the operands make and then reads the
+    // result above that cut, the hardware fills those bits from the full
+    // product where the RTL had padding. A result no wider than the kept
+    // product is still exact: the low bits of a sum depend only on the low
+    // bits of its operands.
+    bool refuse_product_cut(const ql_dspv4_pm::state_ql_dspv4_t &st, const LateOffer &late)
+    {
+        int full_product = st.mul->getParam(ID::A_WIDTH).as_int() + st.mul->getParam(ID::B_WIDTH).as_int();
+        int kept = GetSize(st.mul->getPort(ID::Y));
+        int read = late.read_width;
+        if (kept >= full_product || read <= kept)
+            return false;
+        log_debug("[pm]   %s: not fused -- the RTL keeps %d of %d product bits "
+                  "but reads the %d-bit result above that cut\n",
+                  log_id(st.mul), kept, full_product, read);
+        if (st.add != nullptr)
+            refuse(st.add, stringf("adder: the RTL cuts the product to %d bits and reads above the cut", kept));
+        else
+            refuse_register(late.ff_cell, stringf("the RTL cuts the product to %d bits and it reads above the cut", kept));
+        return true;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
     bool offer_refused(const ql_dspv4_pm::state_ql_dspv4_t &st)
     {
         const EarlyOffer early = resolve_offer_early(st);
-        return refuse_first_sum_readers(st, early) || refuse_wide_result(st, early);
+        if (refuse_first_sum_readers(st, early) || refuse_wide_result(st, early))
+            return true;
+        // Written where emit() writes them: after the two checks above, so an
+        // offer they refuse names no result register, and before the ones
+        // below, so an offer they refuse still names its left-out registers.
+        const LateOffer late = resolve_offer_late(st, early);
+        write_refused_registers(late);
+        return refuse_product_cut(st, late);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1746,8 +1776,8 @@ struct QlDspV4Pass : public Pass {
 
         const char *mode_name = classify(pm, feedback, why);
 
-        // The pattern refuses an offer for its first sum or its result width
-        // before emit() runs, so such an offer names no result register.
+        // The pattern's offer check has written these already. Writing them
+        // again changes nothing: the offer is the same, and a write overwrites.
         const LateOffer late = resolve_offer_late(st, early);
         write_refused_registers(late);
         RTLIL::Cell *const ff_cell = late.ff_cell;
@@ -1763,25 +1793,7 @@ struct QlDspV4Pass : public Pass {
             log_assert(!dspv4_flop_attrs_block(ff_cell));
         }
 
-        // The DSP has no truncation between its multiplier and its ALU. When the
-        // RTL keeps fewer product bits than the operands make and then reads the
-        // result above that cut, the hardware fills those bits from the full
-        // product where the RTL had padding. A result no wider than the kept
-        // product is still exact: the low bits of a sum depend only on the low
-        // bits of its operands.
-        int full_product = st.mul->getParam(ID::A_WIDTH).as_int() + st.mul->getParam(ID::B_WIDTH).as_int();
-        int kept = GetSize(st.mul->getPort(ID::Y));
         int read = late.read_width;
-        if (kept < full_product && read > kept) {
-            log_debug("  %s: not fused -- the RTL keeps %d of %d product bits "
-                      "but reads the %d-bit result above that cut\n",
-                      log_id(st.mul), kept, full_product, read);
-            if (st.add != nullptr)
-                refuse(st.add, stringf("adder: the RTL cuts the product to %d bits and reads above the cut", kept));
-            else
-                refuse_register(ff_cell, stringf("the RTL cuts the product to %d bits and it reads above the cut", kept));
-            return false;
-        }
         // The same cut one adder later. With `acc` absorbed the first sum is
         // internal to the DSP and added at full width; an RTL that kept it
         // narrower wrapped there, then sign-extended. A sum no wider than its

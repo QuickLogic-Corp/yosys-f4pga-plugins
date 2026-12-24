@@ -1,10 +1,16 @@
 // Offers the pattern's last check refuses: checks that need the whole offer, made just before the
 // pattern accepts it (offer_refused in ql-dspv4.pmg). One module per shape.
 //
-//   sum_read_twice  s = a*b + p; p <= s + c; q <= s: the first sum has a second reader, q
-//   mul_51          a 51-bit product: wider than the 50-bit P port
-//   add_51          a*b + c with a 50-bit c: the carry makes a 51-bit sum
-//   acc_c_51        s = a*b + p; p <= s + c, all 51 bits: the second adder makes the wide result
+//   sum_read_twice          s = a*b + p; p <= s + c; q <= s: the first sum has a second reader, q
+//   mul_51                  a 51-bit product: wider than the 50-bit P port
+//   add_51                  a*b + c with a 50-bit c: the carry makes a 51-bit sum
+//   acc_c_51                s = a*b + p; p <= s + c, all 51 bits: the second adder makes it
+//   product_cut_add         m = a*b kept at 17 of 35 bits; p = m + c reads 35 bits
+//   product_cut_reg         m cut the same way; p <= m, a 35-bit register
+//   product_cut_two_stage   m cut; r1 <= m (17 bits); p <= r1 (35 bits)
+//   product_cut_wrong_reg   m cut; s = m + c; p <= s + d: p registers the second sum, not the
+//                           cell's result
+//   product_cut_bad_second  m cut; r1 <= m (35 bits); p <= {r1[0], r1}: p does not extend r1
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -27,4 +33,39 @@ module acc_c_51 (input clk, input rst, input signed [17:0] a, b, input signed [3
   wire signed [50:0] s = a * b + p;
   always @(posedge clk)
     if (rst) p <= 0; else p <= s + c;
+endmodule
+
+module product_cut_add (input [16:0] a, input [17:0] b, input [34:0] c, output [34:0] p);
+  wire [16:0] m = a * b;
+  assign p = m + c;
+endmodule
+
+module product_cut_reg (input clk, input [16:0] a, input [17:0] b, output reg [34:0] p);
+  wire [16:0] m = a * b;
+  always @(posedge clk) p <= m;
+endmodule
+
+module product_cut_two_stage (input clk, input [16:0] a, input [17:0] b, output reg [34:0] p);
+  wire [16:0] m = a * b;
+  reg [16:0] r1;
+  always @(posedge clk) begin
+    r1 <= m;
+    p <= r1;
+  end
+endmodule
+
+module product_cut_wrong_reg (input clk, input [16:0] a, input [17:0] b, input [34:0] c, input [35:0] d,
+                              output reg [35:0] p);
+  wire [16:0] m = a * b;
+  wire [34:0] s = m + c;
+  always @(posedge clk) p <= s + d;
+endmodule
+
+module product_cut_bad_second (input clk, input [16:0] a, input [17:0] b, output reg [35:0] p);
+  wire [16:0] m = a * b;
+  reg [34:0] r1;
+  always @(posedge clk) begin
+    r1 <= m;
+    p <= {r1[0], r1};
+  end
 endmodule

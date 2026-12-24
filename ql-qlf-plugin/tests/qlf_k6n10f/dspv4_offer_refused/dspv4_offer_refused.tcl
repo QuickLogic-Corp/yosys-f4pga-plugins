@@ -40,6 +40,19 @@ proc only_marked {top text} {
     close $f
     if { $marked == 0 } { error "$top: no \[pm\] line says: $text" }
 }
+# The result-register heading names this many registers in all.
+proc registers_named {top expected} {
+    set f [open synth_$top.log]
+    set total 0
+    set inside 0
+    foreach line [split [read $f] "\n"] {
+        if { [string first "output register(s) left in fabric on a DSP result:" $line] >= 0 } { set inside 1; continue }
+        if { $inside && [regexp {^ +([0-9]+) x  } $line -> n] } { incr total $n; continue }
+        set inside 0
+    }
+    close $f
+    if { $total != $expected } { error "$top: the log names $total result register(s), not $expected" }
+}
 
 # The first sum has a second reader, q. The cell does not take the second adder, so p's adder
 # stays in fabric and p lands on the C port.
@@ -70,3 +83,47 @@ log_has acc_c_51 "modes inferred: MULT x1"
 select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
 log_has acc_c_51 "2 x  adder: its 51-bit result exceeds the 50-bit P port"
 only_marked acc_c_51 "not fused -- 51-bit result exceeds the 50-bit P port"
+
+# The RTL keeps 17 of the 35 product bits, then adds at 35 bits. The adder stays in fabric.
+synth_one product_cut_add
+log_has product_cut_add "modes inferred: MULT x1"
+select -assert-count 35 t:adder_carry
+log_has product_cut_add "1 x  adder: the RTL cuts the product to 17 bits and reads above the cut"
+only_marked product_cut_add "product bits but reads"
+
+# The same cut, read by a 35-bit register. -no_opt keeps the register's zero padding: the default
+# flow's wreduce strips it, and then nothing reads above the cut.
+synth_one product_cut_reg -no_opt
+log_has product_cut_reg "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 35 t:sdffre
+log_has product_cut_reg "1 x  the RTL cuts the product to 17 bits and it reads above the cut"
+only_marked product_cut_reg "product bits but reads"
+
+# Two stages: r1 holds the 17 kept bits, p reads them at 35. r1 goes into P, p stays in fabric.
+synth_one product_cut_two_stage -no_opt
+log_has product_cut_two_stage "modes inferred: MULT x1"
+select -assert-count 0 t:QL_DSP4_M_DFFR_50
+select -assert-count 1 t:QL_DSP4_ACC_DFFRE_64
+select -assert-count 35 t:sdffre
+log_has product_cut_two_stage "1 x  the RTL cuts the product to 17 bits and it reads above the cut"
+only_marked product_cut_two_stage "product bits but reads"
+
+# Two defects: p registers the second sum, not the cell's result, and the product is cut. Only
+# the offer that holds p names it, so the check must not hide that reason.
+synth_one product_cut_wrong_reg
+log_has product_cut_wrong_reg "modes inferred: MULT x1"
+log_has product_cut_wrong_reg "1 x  it does not register the DSP result"
+log_has product_cut_wrong_reg "1 x  adder: the RTL cuts the product to 17 bits and reads above the cut"
+registers_named product_cut_wrong_reg 1
+only_marked product_cut_wrong_reg "product bits but reads"
+
+# Two defects: p does not extend r1, and r1 reads the cut product at 35 bits. Both registers stay
+# in fabric, each with its reason.
+synth_one product_cut_bad_second -no_opt
+log_has product_cut_bad_second "modes inferred: MULT x1"
+select -assert-count 71 t:sdffre
+log_has product_cut_bad_second "1 x  the bits above the first register are not an extension of it"
+log_has product_cut_bad_second "1 x  the RTL cuts the product to 17 bits and it reads above the cut"
+registers_named product_cut_bad_second 2
+only_marked product_cut_bad_second "product bits but reads"
