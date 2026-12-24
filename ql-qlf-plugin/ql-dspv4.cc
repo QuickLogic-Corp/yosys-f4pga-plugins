@@ -1772,9 +1772,9 @@ struct QlDspV4Pass : public Pass {
         const EarlyOffer early = resolve_offer_early(st);
         if (refuse_first_sum_readers(st, early) || refuse_wide_result(st, early))
             return true;
-        // Written where emit() writes them: after the two checks above, so an
-        // offer they refuse names no result register, and before the ones
-        // below, so an offer they refuse still names its left-out registers.
+        // The only place the left-out result registers are written. After the
+        // two checks above, so an offer they refuse names none. Before the
+        // two below, so an offer they refuse still names them.
         const LateOffer late = resolve_offer_late(st, early);
         write_refused_registers(late);
         return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late);
@@ -1799,10 +1799,9 @@ struct QlDspV4Pass : public Pass {
 
         const char *mode_name = classify(pm, feedback, why);
 
-        // The pattern's offer check has written these already. Writing them
-        // again changes nothing: the offer is the same, and a write overwrites.
+        // The pattern's offer check has written the result registers this
+        // offer leaves out.
         const LateOffer late = resolve_offer_late(st, early);
-        write_refused_registers(late);
         RTLIL::Cell *const ff_cell = late.ff_cell;
         RTLIL::Cell *const ff2_cell = late.ff2_cell;
         RTLIL::Cell *const mff_cell = late.mff_cell;
