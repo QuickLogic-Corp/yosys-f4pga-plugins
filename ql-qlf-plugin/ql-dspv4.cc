@@ -1910,6 +1910,20 @@ struct QlDspV4Pass : public Pass {
         return false;
     }
 
+    // The P bank cannot hold a keep or a power-up value. The two-stage
+    // second register is left to the pattern's dspv4_second_register_plain
+    // filter.
+    bool refuse_result_register_attrs(const ql_dspv4_pm::state_ql_dspv4_t &st, const LateOffer &late)
+    {
+        if (late.ff2_cell != nullptr || late.ff_cell == nullptr || !dspv4_flop_attrs_block(late.ff_cell))
+            return false;
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- the output flop carries keep or a "
+                  "non-zero init, which the DSP's P register cannot express\n",
+                  log_id(st.mul));
+        refuse_register(late.ff_cell, "it carries keep or a non-zero init");
+        return true;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
@@ -1927,7 +1941,7 @@ struct QlDspV4Pass : public Pass {
                refuse_adder_operand_padding(st) || refuse_feedback_without_register(st, early, late) ||
                refuse_no_control_word(st, early) || refuse_kept_product(st) ||
                refuse_kept_first_sum(st, early) || refuse_kept_result(st, early, late) ||
-               refuse_kept_adder(st, early);
+               refuse_kept_adder(st, early) || refuse_result_register_attrs(st, late);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1992,17 +2006,6 @@ struct QlDspV4Pass : public Pass {
                           log_id(st.mul), log_id(c), log_id(c->type), GetSize(d), GetSize(muly),
                           c->hasParam(ID(CLK_POLARITY)) ? c->getParam(ID(CLK_POLARITY)).as_bool() : -1, st.mul_nusers);
             }
-        }
-
-        // The two-stage shape's second register never gets here with these: the
-        // pattern's dspv4_second_register_plain filter refuses it.
-        if (ff2_cell == nullptr && ff_cell != nullptr && dspv4_flop_attrs_block(ff_cell)) {
-            log_debug("  %s: not fused -- the output flop carries keep or a "
-                      "non-zero init, which the DSP's P register cannot "
-                      "express\n",
-                      log_id(st.mul));
-            refuse_register(ff_cell, "it carries keep or a non-zero init");
-            return false;
         }
 
         // Operand assignment and capacity.

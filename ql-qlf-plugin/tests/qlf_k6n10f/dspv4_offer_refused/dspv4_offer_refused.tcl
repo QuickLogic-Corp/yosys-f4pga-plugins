@@ -371,3 +371,29 @@ log_has adder_kept_wrong_reg "1 x  it does not register the DSP result"
 log_has adder_kept_wrong_reg "1 x  adder: it is marked keep"
 registers_named adder_kept_wrong_reg 1
 only_marked adder_kept_wrong_reg "not fused -- first is marked keep"
+
+# The result register is marked keep, which the P bank cannot hold. It stays in fabric.
+synth_one result_reg_kept
+log_has result_reg_kept "modes inferred: MULT x1"
+select -assert-count 32 t:sdffre
+log_has result_reg_kept "1 x  it carries keep or a non-zero init"
+registers_named result_reg_kept 1
+only_marked result_reg_kept "the output flop carries keep or a non-zero init"
+
+# The adder's result register has a power-up value. The adder folds; the register stays out.
+synth_one result_reg_init_adder
+log_has result_reg_init_adder "modes inferred: MULT_ADD_C x1"
+select -assert-count 35 t:sdffre
+log_has result_reg_init_adder "1 x  it carries keep or a non-zero init"
+registers_named result_reg_init_adder 1
+only_marked result_reg_init_adder "the output flop carries keep or a non-zero init"
+
+# Two defects: k2 does not extend k1, and k1 is marked keep. Only the offer that holds k2 names
+# it, so the check must not hide that reason.
+synth_one result_reg_kept_bad_second
+log_has result_reg_kept_bad_second "modes inferred: MULT x1"
+select -assert-count 64 t:sdffre
+log_has result_reg_kept_bad_second "1 x  it carries keep or a non-zero init"
+log_has result_reg_kept_bad_second "1 x  the bits above the first register are not an extension of it"
+registers_named result_reg_kept_bad_second 2
+only_marked result_reg_kept_bad_second "the output flop carries keep or a non-zero init"
