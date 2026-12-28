@@ -169,6 +169,7 @@ registers_named second_kept_first_init 2
 synth_one second_kept_first_reset
 select -assert-count 64 t:sdffre
 log_has second_kept_first_reset "it resets to a non-zero value"
+registers_named second_kept_first_reset 2
 
 # The gate's edges. An unsigned product pads with zeros, not its sign; -no_opt keeps the padding.
 # A 32x18 product is 50 bits, so r1 is exactly as wide as P. Each is refused, by the clock check
