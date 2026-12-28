@@ -1925,8 +1925,8 @@ struct QlDspV4Pass : public Pass {
     }
 
     // The checks the pattern makes on the whole offer, just before it accepts
-    // it. They run in emit()'s order, so a refused offer gets the reasons
-    // emit() would give it. True when the offer is refused.
+    // it. The order matters: a refused offer names only what the first failing
+    // check names. True when the offer is refused.
     bool offer_refused(const ql_dspv4_pm::state_ql_dspv4_t &st)
     {
         const EarlyOffer early = resolve_offer_early(st);
