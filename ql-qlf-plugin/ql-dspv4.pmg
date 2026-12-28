@@ -48,10 +48,9 @@ state <int> mul_nusers
 state <int> add_nusers
 state <int> mff_nusers
 
-// Hooks the pass sets after it builds the matcher, and before `run`. A check in the pattern names
-// the cells it refuses through the first two. offer_refused runs checks on the whole offer, just
+// Hooks the pass sets after it builds the matcher, and before `run`. A filter names the registers
+// it refuses through note_register_refusal. offer_refused runs checks on the whole offer, just
 // before accept.
-udata <std::function<void(RTLIL::Cell *, std::string)>> note_refusal
 udata <std::function<void(RTLIL::Cell *, std::string)>> note_register_refusal
 udata <std::function<bool()>> offer_refused
 // Flops another DSP has taken: the pass's own set, read by the dspv4_flop_unclaimed filters.

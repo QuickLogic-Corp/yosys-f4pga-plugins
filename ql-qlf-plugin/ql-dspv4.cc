@@ -665,7 +665,6 @@ struct QlDspV4Pass : public Pass {
             // are counted below.
             {
                 ql_dspv4_pm pm(module, module->selected_cells());
-                pm.ud_ql_dspv4.note_refusal = [&](RTLIL::Cell *cell, std::string reason) { refuse(cell, reason); };
                 pm.ud_ql_dspv4.note_register_refusal = [&](RTLIL::Cell *cell, std::string reason) { refuse_register(cell, reason); };
                 pm.ud_ql_dspv4.offer_refused = [&]() { return offer_refused(pm.st_ql_dspv4); };
                 pm.ud_ql_dspv4.absorbed = &absorbed;

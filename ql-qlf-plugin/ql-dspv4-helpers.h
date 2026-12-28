@@ -91,9 +91,9 @@ struct Dspv4Refusal {
 
 // Returns `cond`. When it is false, prints the refusal's line and tells `note` the reason for each
 // cell, so a check that moved into the pattern still names every cell it named in emit(). The
-// line starts with DSPV4_PATTERN_MARKER. `note` is note_refusal or
-// note_register_refusal, and may be empty. `refusal` is called only when `cond` is false: a filter
-// runs once per candidate per path, and log_id() keeps a copy of each name until the pass ends.
+// line starts with DSPV4_PATTERN_MARKER. `note` is note_register_refusal, and may be empty.
+// `refusal` is called only when `cond` is false: a filter runs once per candidate per path, and
+// log_id() keeps a copy of each name until the pass ends.
 static bool dspv4_guard(bool cond, const Dspv4Note &note, const std::function<Dspv4Refusal()> &refusal)
 {
     if (cond)
