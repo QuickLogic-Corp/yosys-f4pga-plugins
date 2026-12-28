@@ -101,6 +101,7 @@ synth_one fk
 log_has fk "modes inferred: MULT_ADD_C x1"
 select -assert-count 50 t:adder_carry
 log_has fk "1 x  adder: the first sum it reads is marked keep"
+only_marked fk "the first sum is marked keep"
 
 synth_one rk
 select -assert-count 32 t:sdffre
