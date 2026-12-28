@@ -6,8 +6,11 @@ USING_YOSYS_NAMESPACE
 PRIVATE_NAMESPACE_BEGIN
 
 #include "dspv4_modes.inc"
+// clang-format off
+// The pattern header calls the helpers, so they come first.
 #include "ql-dspv4-helpers.h"
 #include "pmgen/ql-dspv4-pm.h"
+// clang-format on
 
 // ============================================================================
 // DSP-V4 inference.
