@@ -6,8 +6,11 @@ USING_YOSYS_NAMESPACE
 PRIVATE_NAMESPACE_BEGIN
 
 #include "dspv4_modes.inc"
+// clang-format off
+// The pattern header calls the helpers, so they come first.
 #include "ql-dspv4-helpers.h"
 #include "pmgen/ql-dspv4-pm.h"
+// clang-format on
 
 // ============================================================================
 // DSP-V4 inference.
@@ -1713,8 +1716,8 @@ struct QlDspV4Pass : public Pass {
         log_debug("[pm]   %s: not fused -- %d-bit result exceeds the %d-bit P "
                   "port\n",
                   log_id(st.mul), width, DSPV4_P_WIDTH);
-        refuse(early.out_cell, stringf("%s: its %d-bit result exceeds the %d-bit P port", early.out_cell == st.mul ? "multiply" : "adder",
-                                       width, DSPV4_P_WIDTH));
+        refuse(early.out_cell,
+               stringf("%s: its %d-bit result exceeds the %d-bit P port", early.out_cell == st.mul ? "multiply" : "adder", width, DSPV4_P_WIDTH));
         return true;
     }
 
