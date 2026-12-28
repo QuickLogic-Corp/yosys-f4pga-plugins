@@ -329,10 +329,9 @@ match ff2
     filter ff != nullptr && GetSize(port(ff2, \D)) >= GetSize(port(ff, \Q))
     filter port(ff2, \D).extract(0, GetSize(port(ff, \Q))) == port(ff, \Q)
     filter nusers(port(ff2, \D)) <= 2
-    // The claimed-flop check runs first. The three two-stage checks keep emit()'s order among
-    // themselves, and each fires only on the two-stage shape (dspv4_two_stage). They run before
-    // every check left in emit(), so with a second defect a register can get a different, true
-    // reason than emit() gave it first.
+    // The claimed-flop check runs first. Each of the three two-stage checks fires only on the
+    // two-stage shape (dspv4_two_stage). They run before the checks in offer_refused(), so with
+    // a second defect a register gets the reason from here, not the one from offer_refused().
     filter dspv4_flop_unclaimed(absorbed, mul, ff2)
     filter dspv4_first_register_unkept(sigmap, note_register_refusal, mul, add, ff, ff2)
     filter dspv4_two_stage_one_clock(sigmap, note_register_refusal, mul, add, ff, ff2)
