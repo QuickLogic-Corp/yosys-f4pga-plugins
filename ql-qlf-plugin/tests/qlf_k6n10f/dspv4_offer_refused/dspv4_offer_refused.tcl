@@ -10,7 +10,7 @@ if { [info commands synth_ql] != {} } { set PASS_NAME synth_ql }
 
 set LIB [file normalize [file join [file dirname [info script]] .. .. ..]]
 
-# -icells: three shapes place a cell by hand.
+# -icells: five shapes place a cell by hand.
 read_verilog -icells dspv4_offer_refused.v
 design -save rtl
 
@@ -354,3 +354,20 @@ log_has result_kept_bad_second "1 x  the bits above the first register are not a
 log_has result_kept_bad_second "1 x  the value it registers is marked keep"
 registers_named result_kept_bad_second 2
 only_marked result_kept_bad_second "the registered value is marked keep"
+
+# The accumulator's second adder is marked keep, so it stays in fabric. A later offer folds
+# a*b + p without it.
+synth_one acc_kept
+log_has acc_kept "modes inferred: MULT_ADD_C x1"
+select -assert-count 50 t:adder_carry
+log_has acc_kept "1 x  adder: it is marked keep"
+only_marked acc_kept "not fused -- second is marked keep"
+
+# Two defects: p registers the second sum, not the cell's result, and the first adder is marked
+# keep. Only the offer that holds p names it, so the check must not hide that reason.
+synth_one adder_kept_wrong_reg
+log_has adder_kept_wrong_reg "modes inferred: MULT x1"
+log_has adder_kept_wrong_reg "1 x  it does not register the DSP result"
+log_has adder_kept_wrong_reg "1 x  adder: it is marked keep"
+registers_named adder_kept_wrong_reg 1
+only_marked adder_kept_wrong_reg "not fused -- first is marked keep"

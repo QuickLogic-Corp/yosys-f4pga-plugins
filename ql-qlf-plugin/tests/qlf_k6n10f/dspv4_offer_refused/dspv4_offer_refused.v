@@ -49,6 +49,9 @@
 //   result_kept_two_stage   (* keep *) prod = a*b; r1 <= prod; r2 <= r1
 //   result_kept_bad_second  (* keep *) prod = a*b; r1 <= prod; r2 <= {r1[0], r1}: r2 does not
 //                           extend r1
+//   acc_kept                s = a*b + p; a hand-placed $add marked keep makes t = s + c; p <= t
+//   adder_kept_wrong_reg    a hand-placed $add marked keep makes s = a*b + c; p <= s + d: p
+//                           registers the second sum, not the cell's result
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -301,4 +304,20 @@ module result_kept_bad_second (input clk, input signed [15:0] a, b, output signe
     r2 <= {r1[0], r1};
   end
   assign p = r2;
+endmodule
+
+module acc_kept (input clk, rst, input signed [15:0] a, b, input signed [33:0] c, output reg signed [49:0] p);
+  wire signed [49:0] s = a * b + p;
+  wire signed [49:0] t;
+  (* keep *) \$add #(.A_SIGNED(1), .B_SIGNED(1), .A_WIDTH(50), .B_WIDTH(34), .Y_WIDTH(50)) second (.A(s), .B(c), .Y(t));
+  always @(posedge clk)
+    if (rst) p <= 0; else p <= t;
+endmodule
+
+module adder_kept_wrong_reg (input clk, input signed [15:0] a, b, input signed [33:0] c, input signed [34:0] d,
+                             output reg signed [35:0] p);
+  wire signed [31:0] prod = a * b;
+  wire signed [34:0] s;
+  (* keep *) \$add #(.A_SIGNED(1), .B_SIGNED(1), .A_WIDTH(32), .B_WIDTH(34), .Y_WIDTH(35)) first (.A(prod), .B(c), .Y(s));
+  always @(posedge clk) p <= s + d;
 endmodule

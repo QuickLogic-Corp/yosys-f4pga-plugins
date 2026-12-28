@@ -1898,6 +1898,18 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // A keep on an adder cell asks synthesis not to fold it.
+    bool refuse_kept_adder(const ql_dspv4_pm::state_ql_dspv4_t &st, const EarlyOffer &early)
+    {
+        for (auto adder : {st.add, early.acc_cell})
+            if (adder != nullptr && adder->get_bool_attribute(ID::keep)) {
+                log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- %s is marked keep\n", log_id(st.mul), log_id(adder));
+                refuse(adder, "adder: it is marked keep");
+                return true;
+            }
+        return false;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
@@ -1914,7 +1926,8 @@ struct QlDspV4Pass : public Pass {
         return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late) || refuse_m_register(st, late) ||
                refuse_adder_operand_padding(st) || refuse_feedback_without_register(st, early, late) ||
                refuse_no_control_word(st, early) || refuse_kept_product(st) ||
-               refuse_kept_first_sum(st, early) || refuse_kept_result(st, early, late);
+               refuse_kept_first_sum(st, early) || refuse_kept_result(st, early, late) ||
+               refuse_kept_adder(st, early);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1981,12 +1994,6 @@ struct QlDspV4Pass : public Pass {
             }
         }
 
-        for (auto c : {st.add, acc_cell})
-            if (c != nullptr && c->get_bool_attribute(ID::keep)) {
-                log_debug("  %s: not fused -- %s is marked keep\n", log_id(st.mul), log_id(c));
-                refuse(c, "adder: it is marked keep");
-                return false;
-            }
         // The two-stage shape's second register never gets here with these: the
         // pattern's dspv4_second_register_plain filter refuses it.
         if (ff2_cell == nullptr && ff_cell != nullptr && dspv4_flop_attrs_block(ff_cell)) {

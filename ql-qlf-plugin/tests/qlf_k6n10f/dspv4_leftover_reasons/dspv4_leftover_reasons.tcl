@@ -112,6 +112,7 @@ log_lacks rk "the pattern did not offer it"
 synth_one ck {yosys proc; yosys setattr -set keep 1 t:\$add}
 select -assert-count 35 t:adder_carry
 log_has ck "1 x  adder: it is marked keep"
+only_marked ck {not fused -- $add$}
 
 synth_one pd
 log_has pd "modes inferred: MULT_SUB_C x1"
