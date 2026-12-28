@@ -46,6 +46,9 @@
 //                           second sum, not the cell's result
 //   product_kept_acc_sub_c  (* keep *) prod = a*b; s = p - prod; p <= s + c: an accumulator that
 //                           subtracts and adds C
+//   result_kept_two_stage   (* keep *) prod = a*b; r1 <= prod; r2 <= r1
+//   result_kept_bad_second  (* keep *) prod = a*b; r1 <= prod; r2 <= {r1[0], r1}: r2 does not
+//                           extend r1
 module sum_read_twice (input clk, input rst, input signed [17:0] a, b, input signed [33:0] c,
                        output reg signed [49:0] p, output reg signed [49:0] q);
   wire signed [49:0] s = a * b + p;
@@ -277,4 +280,25 @@ module product_kept_acc_sub_c (input clk, rst, input signed [15:0] a, b, input s
   wire signed [49:0] s = p - prod;
   always @(posedge clk)
     if (rst) p <= 0; else p <= s + c;
+endmodule
+
+module result_kept_two_stage (input clk, input signed [15:0] a, b, output signed [31:0] p);
+  (* keep *) wire signed [31:0] prod = a * b;
+  reg signed [31:0] r1, r2;
+  always @(posedge clk) begin
+    r1 <= prod;
+    r2 <= r1;
+  end
+  assign p = r2;
+endmodule
+
+module result_kept_bad_second (input clk, input signed [15:0] a, b, output signed [32:0] p);
+  (* keep *) wire signed [31:0] prod = a * b;
+  reg signed [31:0] r1;
+  reg signed [32:0] r2;
+  always @(posedge clk) begin
+    r1 <= prod;
+    r2 <= {r1[0], r1};
+  end
+  assign p = r2;
 endmodule

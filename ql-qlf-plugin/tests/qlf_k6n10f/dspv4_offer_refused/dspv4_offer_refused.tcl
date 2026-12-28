@@ -335,3 +335,22 @@ select -assert-count 50 t:adder_carry
 log_has product_kept_acc_sub_c "2 x  adder: accumulate with a subtract and a C term has no control word"
 log_lacks product_kept_acc_sub_c "adder: the product it reads is marked keep"
 only_marked product_kept_acc_sub_c "the product is marked keep"
+
+# The RTL keeps the product, and either register would take it inside the cell. The first offer
+# names r2; the next one, without r2, names r1. Both stay in fabric.
+synth_one result_kept_two_stage
+log_has result_kept_two_stage "modes inferred: MULT x1"
+select -assert-count 64 t:sdffre
+log_has result_kept_two_stage "2 x  the value it registers is marked keep"
+registers_named result_kept_two_stage 2
+only_marked result_kept_two_stage "the registered value is marked keep"
+
+# Two defects: r2 does not extend r1, and the product is kept. Only the offer that holds r2 names
+# it, so the check must not hide that reason.
+synth_one result_kept_bad_second
+log_has result_kept_bad_second "modes inferred: MULT x1"
+select -assert-count 64 t:sdffre
+log_has result_kept_bad_second "1 x  the bits above the first register are not an extension of it"
+log_has result_kept_bad_second "1 x  the value it registers is marked keep"
+registers_named result_kept_bad_second 2
+only_marked result_kept_bad_second "the registered value is marked keep"

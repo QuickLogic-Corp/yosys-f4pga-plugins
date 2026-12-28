@@ -1886,6 +1886,18 @@ struct QlDspV4Pass : public Pass {
         return true;
     }
 
+    // Taking the result register deletes the result's net, which the RTL
+    // asked to keep. The two-stage shape names its second register here, and
+    // the next offer names the first.
+    bool refuse_kept_result(const ql_dspv4_pm::state_ql_dspv4_t &st, const EarlyOffer &early, const LateOffer &late)
+    {
+        if (late.ff_cell == nullptr || !dspv4_sig_kept(early.dsp_result))
+            return false;
+        log_debug(DSPV4_PATTERN_MARKER "  %s: not fused -- the registered value is marked keep\n", log_id(st.mul));
+        refuse_register(late.ff_cell, "the value it registers is marked keep");
+        return true;
+    }
+
     // The checks the pattern makes on the whole offer, just before it accepts
     // it. They run in emit()'s order, so a refused offer gets the reasons
     // emit() would give it. True when the offer is refused.
@@ -1902,7 +1914,7 @@ struct QlDspV4Pass : public Pass {
         return refuse_product_cut(st, late) || refuse_first_sum_cut(st, early, late) || refuse_m_register(st, late) ||
                refuse_adder_operand_padding(st) || refuse_feedback_without_register(st, early, late) ||
                refuse_no_control_word(st, early) || refuse_kept_product(st) ||
-               refuse_kept_first_sum(st, early);
+               refuse_kept_first_sum(st, early) || refuse_kept_result(st, early, late);
     }
 
     bool emit(ql_dspv4_pm &pm, RTLIL::Module *module)
@@ -1969,16 +1981,6 @@ struct QlDspV4Pass : public Pass {
             }
         }
 
-        // What the RTL asked to keep. Each fusion step deletes the net between
-        // the two cells it joins, so the check is per step: an absorbed flop
-        // consumes whichever cell produced the result. The pattern's offer
-        // check covers the product and the first sum. Refusing here degrades
-        // the shape by one step instead of pushing the multiply to fabric.
-        if (ff_cell != nullptr && dspv4_sig_kept(dsp_result)) {
-            log_debug("  %s: not fused -- the registered value is marked keep\n", log_id(st.mul));
-            refuse_register(ff_cell, "the value it registers is marked keep");
-            return false;
-        }
         for (auto c : {st.add, acc_cell})
             if (c != nullptr && c->get_bool_attribute(ID::keep)) {
                 log_debug("  %s: not fused -- %s is marked keep\n", log_id(st.mul), log_id(c));

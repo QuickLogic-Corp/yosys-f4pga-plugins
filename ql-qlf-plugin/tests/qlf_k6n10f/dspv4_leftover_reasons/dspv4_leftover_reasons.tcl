@@ -106,6 +106,7 @@ only_marked fk "the first sum is marked keep"
 synth_one rk
 select -assert-count 32 t:sdffre
 log_has rk "1 x  the value it registers is marked keep"
+only_marked rk "the registered value is marked keep"
 log_lacks rk "the pattern did not offer it"
 
 synth_one ck {yosys proc; yosys setattr -set keep 1 t:\$add}
